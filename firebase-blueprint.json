@@ -1,0 +1,184 @@
+{
+  "entities": {
+    "Mix": {
+      "title": "Club World Mix",
+      "description": "A multi-track loop arrangement created in Club World Studio, either private in the owner's vault or published to the global community charts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the creator",
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Public DJ display name shown on community charts",
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title",
+          "maxLength": 80
+        },
+        "clubId": {
+          "type": "string",
+          "description": "Club identifier (e.g., joburg-amapiano, ibiza-house)",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "genre": {
+          "type": "string",
+          "description": "Genre display label",
+          "maxLength": 50
+        },
+        "bpm": {
+          "type": "number",
+          "description": "Tempo in beats per minute (60-200)"
+        },
+        "transpose": {
+          "type": "number",
+          "description": "Semitone transpose offset (-6 to 6)"
+        },
+        "bars": {
+          "type": "number",
+          "description": "Total arrangement length in bars (8, 16, or 32)"
+        },
+        "clips": {
+          "type": "array",
+          "description": "Serialized timeline loop clips (max 160)"
+        },
+        "trackStates": {
+          "type": "array",
+          "description": "Per-track mixer state (gain, pan, muted, solo) for 8 tracks"
+        },
+        "fxState": {
+          "type": "object",
+          "description": "Master DJ FX rack parameters (filter, resonance, reverb, delay, masterGain)"
+        },
+        "customPattern": {
+          "type": "object",
+          "description": "Optional custom 16-step beatmaker groove embedded in the mix"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the mix is published to the global Community Charts"
+        },
+        "remixedFromId": {
+          "type": "string",
+          "description": "Optional original mix ID if this track is a remix",
+          "maxLength": 128
+        },
+        "remixedFromTitle": {
+          "type": "string",
+          "description": "Optional original track title if this track is a remix",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "title",
+        "clubId",
+        "genre",
+        "bpm",
+        "transpose",
+        "bars",
+        "clips",
+        "trackStates",
+        "fxState",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DjProfile": {
+      "title": "DJ Producer Profile",
+      "description": "Per-user DJ producer profile, XP progression, and club badges.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID",
+          "maxLength": 128
+        },
+        "djName": {
+          "type": "string",
+          "description": "DJ alias",
+          "maxLength": 60
+        },
+        "homeClubId": {
+          "type": "string",
+          "description": "Favorite home club ID",
+          "maxLength": 40,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short producer bio",
+          "maxLength": 240
+        },
+        "xp": {
+          "type": "number",
+          "description": "Producer XP earned from creating, exporting, and publishing mixes"
+        },
+        "playedClubs": {
+          "type": "array",
+          "description": "List of club IDs produced in"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["ownerId", "djName", "homeClubId", "xp", "playedClubs", "updatedAt"]
+    },
+    "MixLike": {
+      "title": "Mix Like",
+      "description": "Tracks an authenticated user liking a public mix. Document ID is {mixId}_{ownerId}.",
+      "type": "object",
+      "properties": {
+        "mixId": {
+          "type": "string",
+          "description": "ID of the liked mix",
+          "maxLength": 128
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who liked the mix",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": ["mixId", "ownerId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/mixes/{mixId}": {
+      "schema": "Mix",
+      "description": "User-saved and community-published Club World multi-track arrangements"
+    },
+    "/profiles/{userId}": {
+      "schema": "DjProfile",
+      "description": "DJ producer profiles and progression (owner-only)"
+    },
+    "/mixLikes/{likeId}": {
+      "schema": "MixLike",
+      "description": "Community likes on published mixes (deterministic ID: mixId_ownerId)"
+    }
+  }
+}

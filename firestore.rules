@@ -1,0 +1,310 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: /mixes/{mixId}
+// Document ID: Auto-generated Firestore document ID
+// Fields:
+//   - ownerId: string (required, immutable, 1..128 chars) - Firebase Auth UID of creator
+//   - ownerName: string (required, 1..60 chars) - Public DJ display name
+//   - title: string (required, 1..80 chars) - Track title
+//   - clubId: string (required, 1..40 chars, ^[a-z0-9-]+$) - Club identifier
+//   - genre: string (required, 1..50 chars) - Genre display label
+//   - bpm: number (required, 60..200) - Tempo in beats per minute
+//   - transpose: number (required, -6..6) - Semitone transpose offset
+//   - bars: int (required, in [8, 16, 32]) - Total arrangement length in bars
+//   - clips: list (required, max 160 items) - Serialized timeline loop clips
+//   - trackStates: list (required, exactly 8 items) - Per-track mixer state
+//   - fxState: map (required, keys: filter, resonance, reverb, delay, masterGain)
+//       - filter: number (-1..1)
+//       - resonance: number (0..1)
+//       - reverb: number (0..1)
+//       - delay: number (0..1)
+//       - masterGain: number (0..1.2)
+//   - isPublic: bool (required) - Whether published to global Community Charts
+//   - createdAt: string (required, immutable, 1..40 chars, ISO 8601)
+//   - updatedAt: string (required, 1..40 chars, ISO 8601)
+//   - customPattern: map (optional, keys: enabled, name, kick, snare, hat, logdrum, logdrumNotes)
+//       - enabled: bool
+//       - name: string (1..60 chars)
+//       - kick: list (16 items)
+//       - snare: list (16 items)
+//       - hat: list (16 items)
+//       - logdrum: list (16 items)
+//       - logdrumNotes: list (16 items)
+//   - remixedFromId: string (optional, 1..128 chars) - Original mix ID
+//   - remixedFromTitle: string (optional, 1..80 chars) - Original track title
+//
+// Collection: /profiles/{userId}
+// Document ID: Firebase Auth UID ({userId})
+// Fields:
+//   - ownerId: string (required, immutable, must equal {userId}, 1..128 chars)
+//   - djName: string (required, 1..60 chars) - DJ alias
+//   - homeClubId: string (required, 1..40 chars, ^[a-z0-9-]+$) - Favorite club ID
+//   - bio: string (required, 0..240 chars) - Producer bio
+//   - xp: number (required, 0..1000000) - Producer XP
+//   - playedClubs: list (required, max 20 items) - Club IDs produced in
+//   - updatedAt: string (required, 1..40 chars, ISO 8601)
+//
+// Collection: /mixLikes/{likeId}
+// Document ID: Deterministic composite key "{mixId}_{ownerId}"
+// Fields:
+//   - mixId: string (required, 1..128 chars, ^[A-Za-z0-9_-]+$) - Public mix ID
+//   - ownerId: string (required, 1..128 chars) - Firebase Auth UID of liker
+//   - createdAt: string (required, 1..40 chars, ISO 8601)
+//
+// ===============================================================
+// Access Matrix
+// ===============================================================
+//
+// - /mixes/{mixId}:
+//     get, list : Public if isPublic == true (Community Charts); otherwise owner-only
+//     create    : Authenticated owner (ownerId == auth.uid) with valid Mix schema
+//     update    : Authenticated owner with valid Mix schema and immutable ownerId, createdAt
+//     delete    : Authenticated owner only
+//
+// - /profiles/{userId}:
+//     get       : Owner only (auth.uid == userId)
+//     list      : Denied (prevents user enumeration)
+//     create    : Owner only (ownerId == userId) with valid Profile schema
+//     update    : Owner only with valid Profile schema and immutable ownerId
+//     delete    : Owner only
+//
+// - /mixLikes/{likeId}:
+//     get, list : Authenticated users
+//     create    : Authenticated user with deterministic likeId == "{mixId}_{uid}",
+//                 valid MixLike schema, and target mix exists with isPublic == true
+//     update    : Denied (immutable like records; toggle via create/delete)
+//     delete    : Authenticated owner (resource.data.ownerId == auth.uid)
+//
+// - All other paths: Default deny
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidClubId(clubId) {
+      return isNonEmptyString(clubId, 40) && clubId.matches('^[a-z0-9-]+$');
+    }
+
+    function isValidIsoTimestamp(ts) {
+      return isNonEmptyString(ts, 40) &&
+        ts.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+][0-9]{2}:[0-9]{2}|-[0-9]{2}:[0-9]{2})$');
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidFxState(fx) {
+      return fx is map &&
+        fx.keys().hasAll(['filter', 'resonance', 'reverb', 'delay', 'masterGain']) &&
+        fx.keys().hasOnly(['filter', 'resonance', 'reverb', 'delay', 'masterGain']) &&
+        fx.filter is number && fx.filter >= -1 && fx.filter <= 1 &&
+        fx.resonance is number && fx.resonance >= 0 && fx.resonance <= 1 &&
+        fx.reverb is number && fx.reverb >= 0 && fx.reverb <= 1 &&
+        fx.delay is number && fx.delay >= 0 && fx.delay <= 1 &&
+        fx.masterGain is number && fx.masterGain >= 0 && fx.masterGain <= 1.2;
+    }
+
+    function isValidCustomPattern(pattern) {
+      return pattern is map &&
+        pattern.keys().hasAll(['enabled', 'name', 'kick', 'snare', 'hat', 'logdrum', 'logdrumNotes']) &&
+        pattern.keys().hasOnly(['enabled', 'name', 'kick', 'snare', 'hat', 'logdrum', 'logdrumNotes']) &&
+        pattern.enabled is bool &&
+        isNonEmptyString(pattern.name, 60) &&
+        pattern.kick is list && pattern.kick.size() == 16 &&
+        pattern.snare is list && pattern.snare.size() == 16 &&
+        pattern.hat is list && pattern.hat.size() == 16 &&
+        pattern.logdrum is list && pattern.logdrum.size() == 16 &&
+        pattern.logdrumNotes is list && pattern.logdrumNotes.size() == 16;
+    }
+
+    function isValidMix(data) {
+      return hasRequiredFields(data, [
+          'ownerId',
+          'ownerName',
+          'title',
+          'clubId',
+          'genre',
+          'bpm',
+          'transpose',
+          'bars',
+          'clips',
+          'trackStates',
+          'fxState',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'ownerId',
+          'ownerName',
+          'title',
+          'clubId',
+          'genre',
+          'bpm',
+          'transpose',
+          'bars',
+          'clips',
+          'trackStates',
+          'fxState',
+          'customPattern',
+          'isPublic',
+          'remixedFromId',
+          'remixedFromTitle',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isNonEmptyString(data.ownerName, 60) &&
+        isNonEmptyString(data.title, 80) &&
+        isValidClubId(data.clubId) &&
+        isNonEmptyString(data.genre, 50) &&
+        data.bpm is number && data.bpm >= 60 && data.bpm <= 200 &&
+        data.transpose is number && data.transpose >= -6 && data.transpose <= 6 &&
+        data.bars is int && data.bars in [8, 16, 32] &&
+        data.clips is list && data.clips.size() <= 160 &&
+        data.trackStates is list && data.trackStates.size() == 8 &&
+        isValidFxState(data.fxState) &&
+        data.isPublic is bool &&
+        isValidIsoTimestamp(data.createdAt) &&
+        isValidIsoTimestamp(data.updatedAt) &&
+        (!('customPattern' in data) || isValidCustomPattern(data.customPattern)) &&
+        (!('remixedFromId' in data) || isNonEmptyString(data.remixedFromId, 128)) &&
+        (!('remixedFromTitle' in data) || isNonEmptyString(data.remixedFromTitle, 80));
+    }
+
+    function isValidProfile(data) {
+      return hasRequiredFields(data, [
+          'ownerId',
+          'djName',
+          'homeClubId',
+          'bio',
+          'xp',
+          'playedClubs',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields(data, [
+          'ownerId',
+          'djName',
+          'homeClubId',
+          'bio',
+          'xp',
+          'playedClubs',
+          'updatedAt'
+        ]) &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isNonEmptyString(data.djName, 60) &&
+        isValidClubId(data.homeClubId) &&
+        isBoundedString(data.bio, 240) &&
+        data.xp is number && data.xp >= 0 && data.xp <= 1000000 &&
+        data.playedClubs is list && data.playedClubs.size() <= 20 &&
+        isValidIsoTimestamp(data.updatedAt);
+    }
+
+    function isValidMixLike(data) {
+      return hasRequiredFields(data, ['mixId', 'ownerId', 'createdAt']) &&
+        hasOnlyAllowedFields(data, ['mixId', 'ownerId', 'createdAt']) &&
+        isNonEmptyString(data.mixId, 128) &&
+        data.mixId.matches('^[A-Za-z0-9_-]+$') &&
+        isNonEmptyString(data.ownerId, 128) &&
+        isValidIsoTimestamp(data.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /mixes/{mixId} {
+      // Community Charts are intentionally public when isPublic == true;
+      // private vault mixes are strictly owner-only.
+      allow get, list: if resource.data.isPublic == true ||
+        (isAuthenticated() && resource.data.ownerId == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidMix(request.resource.data);
+
+      allow update: if isAuthenticated() &&
+        resource.data.ownerId == request.auth.uid &&
+        isValidMix(request.resource.data) &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+
+      allow delete: if isAuthenticated() &&
+        resource.data.ownerId == request.auth.uid;
+    }
+
+    match /profiles/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        request.resource.data.ownerId == userId &&
+        isValidProfile(request.resource.data);
+
+      allow update: if isOwner(userId) &&
+        isValidProfile(request.resource.data) &&
+        areImmutableFieldsUnchanged(['ownerId']);
+
+      allow delete: if isOwner(userId);
+    }
+
+    match /mixLikes/{likeId} {
+      allow get, list: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+        likeId == request.resource.data.mixId + '_' + request.auth.uid &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidMixLike(request.resource.data) &&
+        exists(/databases/$(database)/documents/mixes/$(request.resource.data.mixId)) &&
+        get(/databases/$(database)/documents/mixes/$(request.resource.data.mixId)).data.isPublic == true;
+
+      allow update: if false;
+
+      allow delete: if isAuthenticated() &&
+        resource.data.ownerId == request.auth.uid;
+    }
+
+    // Default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

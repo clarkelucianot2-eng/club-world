@@ -1,8 +1,9 @@
-import { LOOP_BY_ID } from './clubs';
+import { resolveLoop } from './clubs';
 import type {
   CustomPattern,
   FxState,
   LoopDefinition,
+  ScratchSampleId,
   StepEvent,
   SynthInstrument,
   TimelineClip,
@@ -23,7 +24,7 @@ function createNoiseBuffer(ctx: BaseAudioContext, seconds = 1.5): AudioBuffer {
   return buffer;
 }
 
-function createReverbImpulse(ctx: BaseAudioContext, duration = 2.1, decay = 2.6): AudioBuffer {
+function createReverbImpulse(ctx: BaseAudioContext, duration = 2.0, decay = 2.6): AudioBuffer {
   const length = Math.floor(ctx.sampleRate * duration);
   const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
@@ -36,7 +37,7 @@ function createReverbImpulse(ctx: BaseAudioContext, duration = 2.1, decay = 2.6)
   return impulse;
 }
 
-function makeSoftClipCurve(amount = 28): Float32Array<ArrayBuffer> {
+function makeSoftClipCurve(amount = 24): Float32Array<ArrayBuffer> {
   const n = 256;
   const buffer = new ArrayBuffer(n * 4);
   const curve = new Float32Array(buffer);
@@ -51,7 +52,10 @@ export interface EngineStateSnapshot {
   bpm: number;
   transpose: number;
   bars: number;
+  loopStartBar: number;
+  loopEndBar: number;
   clips: TimelineClip[];
+  userLoops: LoopDefinition[];
   trackStates: TrackState[];
   fxState: FxState;
   customPattern: CustomPattern;
@@ -67,6 +71,9 @@ class ClubWorldAudioEngine {
 
   // Master graph nodes
   private preMasterGain: GainNode | null = null;
+  private deckAGain: GainNode | null = null;
+  private deckBGain: GainNode | null = null;
+  private transformerGain: GainNode | null = null;
   private djFilter: BiquadFilterNode | null = null;
   private reverbConvolver: ConvolverNode | null = null;
   private reverbSend: GainNode | null = null;
@@ -78,9 +85,15 @@ class ClubWorldAudioEngine {
   private analyser: AnalyserNode | null = null;
   private stutterGate: GainNode | null = null;
 
+  // Scratch Deck state
+  private scratchBuffers: Partial<Record<ScratchSampleId, AudioBuffer>> = {};
+  private activeScratchSample: ScratchSampleId = 'freshVocal';
+  private crossfader = 0; // -1 Deck A only, 0 both, +1 Deck B only
+  private lastScrubTime = 0;
+
   // Transport state
   private isPlaying = false;
-  private currentStep = 0; // 16th-note index across arrangement
+  private currentStep = 0;
   private nextStepTime = 0;
   private timerId: number | null = null;
   private previewTimerId: number | null = null;
@@ -93,26 +106,35 @@ class ClubWorldAudioEngine {
     bpm: 113,
     transpose: 0,
     bars: 8,
+    loopStartBar: 0,
+    loopEndBar: 8,
     clips: [],
+    userLoops: [],
     trackStates: [],
-    fxState: { filter: 0, resonance: 0.25, reverb: 0.2, delay: 0.14, masterGain: 0.88 },
+    fxState: { filter: 0, resonance: 0.25, reverb: 0.18, delay: 0.12, masterGain: 0.9 },
     customPattern: {
       enabled: false,
-      name: 'Custom Log Beat',
-      kick: [true, false, false, false, true, false, false, false, true, false, false, false, true, false, false, false],
-      snare: [false, false, false, false, true, false, false, false, false, false, false, false, true, false, false, false],
-      hat: [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false],
-      logdrum: [true, false, false, true, false, false, true, false, false, false, true, false, false, true, false, false],
-      logdrumNotes: [41, 41, 41, 44, 41, 41, 41, 41, 41, 41, 48, 41, 41, 44, 41, 41],
+      name: 'Custom Groove',
+      kick: new Array(16).fill(false),
+      snare: new Array(16).fill(false),
+      hat: new Array(16).fill(false),
+      logdrum: new Array(16).fill(false),
+      logdrumNotes: new Array(16).fill(41),
     },
     loopEnabled: true,
   };
 
   private onStepListeners = new Set<(step: number, totalSteps: number) => void>();
+  private onTrackActivityListeners = new Set<(tracks: Set<number>) => void>();
 
   public subscribeStep(cb: (step: number, totalSteps: number) => void): () => void {
     this.onStepListeners.add(cb);
     return () => this.onStepListeners.delete(cb);
+  }
+
+  public subscribeTrackActivity(cb: (tracks: Set<number>) => void): () => void {
+    this.onTrackActivityListeners.add(cb);
+    return () => this.onTrackActivityListeners.delete(cb);
   }
 
   public updateState(partial: Partial<EngineStateSnapshot>): void {
@@ -133,19 +155,30 @@ class ClubWorldAudioEngine {
   }
 
   public seekToBar(bar: number): void {
-    const clamped = Math.max(0, Math.min(this.state.bars - 1, Math.floor(bar)));
-    this.currentStep = clamped * 16;
+    const clamped = Math.max(0, Math.min(this.state.bars - 0.25, bar));
+    this.currentStep = Math.round(clamped * 16);
     this.emitStep();
   }
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
       this.noiseBuffer = createNoiseBuffer(this.ctx, 1.5);
 
       this.preMasterGain = this.ctx.createGain();
       this.preMasterGain.gain.value = 0.85;
+
+      this.deckAGain = this.ctx.createGain();
+      this.deckAGain.gain.value = 1;
+
+      this.deckBGain = this.ctx.createGain();
+      this.deckBGain.gain.value = 1;
+
+      this.transformerGain = this.ctx.createGain();
+      this.transformerGain.gain.value = 1;
 
       this.stutterGate = this.ctx.createGain();
       this.stutterGate.gain.value = 1;
@@ -158,14 +191,14 @@ class ClubWorldAudioEngine {
       this.reverbConvolver = this.ctx.createConvolver();
       this.reverbConvolver.buffer = createReverbImpulse(this.ctx, 1.9, 2.5);
       this.reverbSend = this.ctx.createGain();
-      this.reverbSend.gain.value = 0.2;
+      this.reverbSend.gain.value = 0.18;
 
       this.delayNode = this.ctx.createDelay(2.0);
       this.delayNode.delayTime.value = 0.375;
       this.delayFeedback = this.ctx.createGain();
       this.delayFeedback.gain.value = 0.36;
       this.delaySend = this.ctx.createGain();
-      this.delaySend.gain.value = 0.14;
+      this.delaySend.gain.value = 0.12;
 
       const delayFilter = this.ctx.createBiquadFilter();
       delayFilter.type = 'lowpass';
@@ -179,23 +212,26 @@ class ClubWorldAudioEngine {
       this.compressor.release.value = 0.16;
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.88;
+      this.masterGain.gain.value = 0.9;
 
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
       this.analyser.smoothingTimeConstant = 0.78;
 
-      // Routing: preMaster -> stutterGate -> djFilter -> compressor -> masterGain -> analyser -> destination
-      this.preMasterGain.connect(this.stutterGate);
+      // Routing
+      this.preMasterGain.connect(this.deckAGain);
+      this.deckAGain.connect(this.stutterGate);
+      this.deckBGain.connect(this.transformerGain);
+      this.transformerGain.connect(this.stutterGate);
+
       this.stutterGate.connect(this.djFilter);
       this.djFilter.connect(this.compressor);
 
-      // Reverb send
+      // Sends
       this.djFilter.connect(this.reverbSend);
       this.reverbSend.connect(this.reverbConvolver);
       this.reverbConvolver.connect(this.compressor);
 
-      // Tempo-synced dub delay send
       this.djFilter.connect(this.delaySend);
       this.delaySend.connect(this.delayNode);
       this.delayNode.connect(delayFilter);
@@ -208,6 +244,7 @@ class ClubWorldAudioEngine {
       this.analyser.connect(this.ctx.destination);
 
       this.applyMasterFx();
+      this.setDeckCrossfader(this.crossfader);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -217,13 +254,20 @@ class ClubWorldAudioEngine {
   }
 
   private applyMasterFx(): void {
-    if (!this.ctx || !this.djFilter || !this.reverbSend || !this.delaySend || !this.delayNode || !this.masterGain) {
+    if (
+      !this.ctx ||
+      !this.djFilter ||
+      !this.reverbSend ||
+      !this.delaySend ||
+      !this.delayNode ||
+      !this.masterGain
+    ) {
       return;
     }
     const now = this.ctx.currentTime;
     const fx = this.state.fxState;
-
     const filterVal = this.activeFilterDrop ? -0.78 : fx.filter;
+
     if (Math.abs(filterVal) < 0.04) {
       this.djFilter.type = 'lowpass';
       this.djFilter.frequency.setTargetAtTime(20000, now, 0.03);
@@ -252,7 +296,12 @@ class ClubWorldAudioEngine {
     const ctx = this.ensureContext();
     if (this.isPlaying) return;
     this.isPlaying = true;
-    this.nextStepTime = ctx.currentTime + 0.04;
+    const loopStartStep = Math.round(this.state.loopStartBar * 16);
+    const loopEndStep = Math.round(this.state.loopEndBar * 16);
+    if (this.state.loopEnabled && (this.currentStep < loopStartStep || this.currentStep >= loopEndStep)) {
+      this.currentStep = loopStartStep;
+    }
+    this.nextStepTime = ctx.currentTime + 0.03;
     this.schedulerLoop();
   }
 
@@ -266,8 +315,11 @@ class ClubWorldAudioEngine {
 
   public stop(): void {
     this.pause();
-    this.currentStep = 0;
+    this.currentStep = Math.round(this.state.loopStartBar * 16);
     this.emitStep();
+    for (const cb of this.onTrackActivityListeners) {
+      cb(new Set());
+    }
   }
 
   public previewLoop(loopId: string): void {
@@ -276,7 +328,7 @@ class ClubWorldAudioEngine {
       return;
     }
     this.stopPreview();
-    const loopDef = LOOP_BY_ID[loopId];
+    const loopDef = resolveLoop(loopId, this.state.userLoops);
     if (!loopDef) return;
     const ctx = this.ensureContext();
     this.previewLoopId = loopId;
@@ -291,13 +343,41 @@ class ClubWorldAudioEngine {
       const swingOffset = this.previewStep % 2 === 1 ? (loopDef.swing ?? 0) * stepDur * 0.45 : 0;
       for (const ev of loopDef.events) {
         if (ev.step === this.previewStep) {
-          this.triggerEvent(ctx, this.preMasterGain!, this.noiseBuffer!, ev, t + swingOffset, stepDur, 0.9, 0);
+          this.triggerEvent(ctx, this.preMasterGain!, this.noiseBuffer!, ev, t + swingOffset, stepDur, 0.92, 0);
         }
       }
       this.previewStep = (this.previewStep + 1) % totalSteps;
       this.previewTimerId = window.setTimeout(tick, stepDur * 1000);
     };
     tick();
+  }
+
+  public triggerSingleEvent(ev: StepEvent, gain = 0.92): void {
+    const ctx = this.ensureContext();
+    const stepDur = 60 / this.state.bpm / 4;
+    this.triggerEvent(ctx, this.preMasterGain!, this.noiseBuffer!, ev, ctx.currentTime + 0.01, stepDur, gain, 0);
+  }
+
+  public triggerLoopImmediate(loopDef: LoopDefinition): void {
+    const ctx = this.ensureContext();
+    const stepDur = 60 / this.state.bpm / 4;
+    const startT = ctx.currentTime + 0.01;
+    const limit = Math.min(16, loopDef.bars * 16);
+    for (const ev of loopDef.events) {
+      if (ev.step < limit) {
+        const swingOffset = ev.step % 2 === 1 ? (loopDef.swing ?? 0) * stepDur * 0.45 : 0;
+        this.triggerEvent(
+          ctx,
+          this.preMasterGain!,
+          this.noiseBuffer!,
+          ev,
+          startT + ev.step * stepDur + swingOffset,
+          stepDur,
+          0.88,
+          0,
+        );
+      }
+    }
   }
 
   public stopPreview(): void {
@@ -310,6 +390,114 @@ class ClubWorldAudioEngine {
 
   public getPreviewLoopId(): string | null {
     return this.previewLoopId;
+  }
+
+  // ==================== SCRATCH TURNTABLE ENGINE ====================
+  public setScratchSample(sampleId: ScratchSampleId): void {
+    this.activeScratchSample = sampleId;
+  }
+
+  public setDeckCrossfader(val: number): void {
+    this.crossfader = Math.max(-1, Math.min(1, val));
+    if (!this.ctx || !this.deckAGain || !this.deckBGain) return;
+    const now = this.ctx.currentTime;
+    // Equal-power-like DJ curve: full both in center
+    const gainA = this.crossfader <= 0 ? 1 : Math.max(0, 1 - this.crossfader);
+    const gainB = this.crossfader >= 0 ? 1 : Math.max(0, 1 + this.crossfader);
+    this.deckAGain.gain.setTargetAtTime(gainA, now, 0.015);
+    this.deckBGain.gain.setTargetAtTime(gainB, now, 0.015);
+  }
+
+  public setTransformerGate(cut: boolean): void {
+    const ctx = this.ensureContext();
+    if (!this.transformerGain) return;
+    this.transformerGain.gain.setTargetAtTime(cut ? 0.0 : 1.0, ctx.currentTime, 0.004);
+  }
+
+  private getOrRenderScratchBuffer(sampleId: ScratchSampleId): AudioBuffer {
+    const ctx = this.ensureContext();
+    if (this.scratchBuffers[sampleId]) return this.scratchBuffers[sampleId]!;
+
+    const sampleRate = ctx.sampleRate;
+    const duration = 0.65;
+    const buf = ctx.createBuffer(1, Math.floor(sampleRate * duration), sampleRate);
+    const d = buf.getChannelData(0);
+
+    for (let i = 0; i < d.length; i++) {
+      const t = i / sampleRate;
+      const env = Math.exp(-t * 3.8);
+      if (sampleId === 'freshVocal') {
+        const formant1 = Math.sin(2 * Math.PI * (340 + 480 * Math.exp(-t * 9)) * t);
+        const formant2 = Math.sin(2 * Math.PI * (1200 + 600 * Math.sin(t * 14)) * t) * 0.45;
+        const grit = (Math.random() * 2 - 1) * 0.14;
+        d[i] = (formant1 * 0.65 + formant2 + grit) * env;
+      } else if (sampleId === 'brassHit') {
+        const f = 220;
+        const saw =
+          ((t * f) % 1) * 2 -
+          1 +
+          (((t * f * 1.25) % 1) * 2 - 1) * 0.6 +
+          (((t * f * 1.5) % 1) * 2 - 1) * 0.6;
+        d[i] = Math.tanh(saw * 0.55) * env * 0.9;
+      } else if (sampleId === 'logHit') {
+        const pitch = 110 + 180 * Math.exp(-t * 24);
+        d[i] = Math.tanh(Math.sin(2 * Math.PI * pitch * t) * 2.1) * Math.exp(-t * 4.5);
+      } else if (sampleId === 'raveHoover') {
+        const p = 180 + 220 * t;
+        d[i] = Math.tanh((((t * p) % 1) * 2 - 1 + ((t * p * 1.02) % 1) * 2 - 1) * 0.55) * env;
+      } else if (sampleId === 'dubSiren') {
+        const f = 620 + Math.sin(t * 22) * 240;
+        d[i] = Math.sin(2 * Math.PI * f * t) * Math.exp(-t * 2.2) * 0.65;
+      } else {
+        const pitch = 160 * Math.exp(-t * 6.5) + 42;
+        d[i] = Math.sin(2 * Math.PI * pitch * t) * Math.exp(-t * 3.1) * 0.95;
+      }
+    }
+
+    this.scratchBuffers[sampleId] = buf;
+    return buf;
+  }
+
+  public scrubScratch(angularVelocity: number): void {
+    const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    if (now - this.lastScrubTime < 0.022) return;
+    this.lastScrubTime = now;
+
+    const absVel = Math.min(3.2, Math.abs(angularVelocity));
+    if (absVel < 0.06) return;
+
+    const rawBuf = this.getOrRenderScratchBuffer(this.activeScratchSample);
+    const reverse = angularVelocity < 0;
+
+    // Create grain buffer (reversed on back-spin)
+    let playBuf = rawBuf;
+    if (reverse) {
+      playBuf = ctx.createBuffer(1, rawBuf.length, rawBuf.sampleRate);
+      const srcData = rawBuf.getChannelData(0);
+      const dstData = playBuf.getChannelData(0);
+      for (let i = 0; i < srcData.length; i++) {
+        dstData[i] = srcData[srcData.length - 1 - i];
+      }
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = playBuf;
+    src.playbackRate.value = Math.max(0.45, Math.min(2.6, 0.55 + absVel * 0.85));
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'lowpass';
+    bp.frequency.value = Math.min(7200, 950 + absVel * 2200);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(Math.min(0.95, 0.35 + absVel * 0.28), now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.deckBGain!);
+    src.start(now, reverse ? 0.08 : 0.0, 0.16);
   }
 
   public triggerLiveFx(pad: LiveFxPadId, active: boolean): void {
@@ -400,9 +588,20 @@ class ClubWorldAudioEngine {
     const scheduleAhead = 0.14;
     const stepDur = 60 / this.state.bpm / 4;
     const totalSteps = this.state.bars * 16;
+    const loopStartStep = Math.round(Math.max(0, Math.min(this.state.bars - 1, this.state.loopStartBar)) * 16);
+    const loopEndStep = Math.round(
+      Math.max(this.state.loopStartBar + 1, Math.min(this.state.bars, this.state.loopEndBar)) * 16,
+    );
 
     while (this.nextStepTime < this.ctx.currentTime + scheduleAhead) {
-      this.scheduleStep(this.ctx, this.preMasterGain!, this.noiseBuffer!, this.currentStep, this.nextStepTime, stepDur);
+      const triggeredTracks = this.scheduleStep(
+        this.ctx,
+        this.preMasterGain!,
+        this.noiseBuffer!,
+        this.currentStep,
+        this.nextStepTime,
+        stepDur,
+      );
 
       if (this.activeStutter && this.stutterGate) {
         const gateVal = this.currentStep % 2 === 0 ? 1.0 : 0.08;
@@ -416,15 +615,20 @@ class ClubWorldAudioEngine {
           for (const cb of this.onStepListeners) {
             cb(stepCopy, totalSteps);
           }
+          for (const cb of this.onTrackActivityListeners) {
+            cb(triggeredTracks);
+          }
         }
       }, delayMs);
 
       this.nextStepTime += stepDur;
       this.currentStep++;
 
-      if (this.currentStep >= totalSteps) {
+      if (this.state.loopEnabled && this.currentStep >= loopEndStep) {
+        this.currentStep = loopStartStep;
+      } else if (this.currentStep >= totalSteps) {
         if (this.state.loopEnabled) {
-          this.currentStep = 0;
+          this.currentStep = loopStartStep;
         } else {
           this.isPlaying = false;
           this.currentStep = 0;
@@ -434,7 +638,7 @@ class ClubWorldAudioEngine {
       }
     }
 
-    this.timerId = window.setTimeout(this.schedulerLoop, 28);
+    this.timerId = window.setTimeout(this.schedulerLoop, 26);
   };
 
   private scheduleStep(
@@ -444,91 +648,77 @@ class ClubWorldAudioEngine {
     globalStep: number,
     time: number,
     stepDur: number,
-  ): void {
-    const barIndex = Math.floor(globalStep / 16);
-    const stepInBar = globalStep % 16;
+  ): Set<number> {
+    const activeTracks = new Set<number>();
     const hasSolo = this.state.trackStates.some((t) => t.solo);
 
-    // Schedule timeline clips
     for (const clip of this.state.clips) {
-      if (barIndex < clip.startBar || barIndex >= clip.startBar + clip.lengthBars) {
+      const clipStartStep = Math.round(clip.startBar * 16);
+      const clipEndStep = Math.round((clip.startBar + clip.lengthBars) * 16);
+      if (globalStep < clipStartStep || globalStep >= clipEndStep) {
         continue;
       }
+
       const track = this.state.trackStates[clip.trackIndex];
       if (track) {
         if (track.muted) continue;
         if (hasSolo && !track.solo) continue;
       }
 
-      const loopDef = LOOP_BY_ID[clip.loopId];
+      const loopDef = resolveLoop(clip.loopId, this.state.userLoops);
       if (!loopDef) continue;
 
-      const relBar = (barIndex - clip.startBar) % loopDef.bars;
-      const loopStep = relBar * 16 + stepInBar;
-      const swingOffset = stepInBar % 2 === 1 ? (loopDef.swing ?? 0) * stepDur * 0.45 : 0;
+      const loopTotalSteps = loopDef.bars * 16;
+      const loopStep = (globalStep - clipStartStep) % loopTotalSteps;
+      const swingOffset = loopStep % 2 === 1 ? (loopDef.swing ?? 0) * stepDur * 0.45 : 0;
       const trackGain = track ? track.gain : 0.85;
       const trackPan = track ? track.pan : 0;
 
       for (const ev of loopDef.events) {
         if (ev.step === loopStep) {
-          this.triggerEvent(ctx, destination, noiseBuffer, ev, time + swingOffset, stepDur, trackGain, trackPan);
+          this.triggerEvent(
+            ctx,
+            destination,
+            noiseBuffer,
+            ev,
+            time + swingOffset,
+            stepDur,
+            trackGain,
+            trackPan,
+          );
+          activeTracks.add(clip.trackIndex);
         }
       }
     }
 
-    // Schedule optional custom 16-step beatmaker groove
+    // Legacy custom pattern overlay (kept for backwards mix compatibility)
     const cp = this.state.customPattern;
     if (cp.enabled) {
+      const stepInBar = globalStep % 16;
       if (cp.kick[stepInBar]) {
+        this.triggerEvent(ctx, destination, noiseBuffer, { step: stepInBar, instrument: 'kick909', velocity: 0.9 }, time, stepDur, 0.9, 0);
+      }
+      if (cp.snare[stepInBar]) {
+        this.triggerEvent(ctx, destination, noiseBuffer, { step: stepInBar, instrument: 'snare', velocity: 0.85 }, time, stepDur, 0.85, 0);
+      }
+      if (cp.hat[stepInBar]) {
+        this.triggerEvent(ctx, destination, noiseBuffer, { step: stepInBar, instrument: 'hatClosed', velocity: 0.65 }, time, stepDur, 0.8, 0.1);
+      }
+      if (cp.logdrum[stepInBar]) {
         this.triggerEvent(
           ctx,
           destination,
           noiseBuffer,
-          { step: stepInBar, instrument: 'kick909', velocity: 0.92 },
+          { step: stepInBar, instrument: 'logdrum', note: cp.logdrumNotes[stepInBar] ?? 41, velocity: 0.9, lengthSteps: 2 },
           time,
           stepDur,
           0.9,
           0,
         );
       }
-      if (cp.snare[stepInBar]) {
-        this.triggerEvent(
-          ctx,
-          destination,
-          noiseBuffer,
-          { step: stepInBar, instrument: 'snare', velocity: 0.85 },
-          time,
-          stepDur,
-          0.85,
-          0,
-        );
-      }
-      if (cp.hat[stepInBar]) {
-        this.triggerEvent(
-          ctx,
-          destination,
-          noiseBuffer,
-          { step: stepInBar, instrument: 'hatClosed', velocity: 0.65 },
-          time,
-          stepDur,
-          0.8,
-          0.1,
-        );
-      }
-      if (cp.logdrum[stepInBar]) {
-        const note = cp.logdrumNotes[stepInBar] ?? 41;
-        this.triggerEvent(
-          ctx,
-          destination,
-          noiseBuffer,
-          { step: stepInBar, instrument: 'logdrum', note, velocity: 0.92, lengthSteps: 2 },
-          time,
-          stepDur,
-          0.92,
-          0,
-        );
-      }
     }
+
+    return activeTracks;
   }
 
   public async exportWav(): Promise<Blob> {
@@ -633,7 +823,7 @@ class ClubWorldAudioEngine {
       case 'kickGqom': {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        const startF = inst === 'kick909' ? 165 : inst === 'kickGqom' ? 145 : inst === 'kickBoom' ? 125 : 150;
+        const startF = inst === 'kick909' ? 165 : inst === 'kickGqom' ? 148 : inst === 'kickBoom' ? 128 : 150;
         const endF = inst === 'kick808' ? 38 : inst === 'kickGqom' ? 46 : 44;
         const decay = inst === 'kick808' ? 0.42 : inst === 'kickGqom' ? 0.28 : 0.24;
         osc.type = 'sine';
@@ -657,7 +847,6 @@ class ClubWorldAudioEngine {
       }
 
       case 'logdrum': {
-        // Authentic South African Amapiano Log Drum: punchy woody knock + deep pitch-enveloped sine + soft saturation
         const baseFreq = midiToFreq(note);
         const body = ctx.createOscillator();
         const bodyGain = ctx.createGain();
@@ -751,18 +940,23 @@ class ClubWorldAudioEngine {
 
       case 'hatClosed':
       case 'hatOpen':
-      case 'shaker': {
+      case 'shaker':
+      case 'shekere': {
         const src = ctx.createBufferSource();
         src.buffer = noiseBuffer;
         const hp = ctx.createBiquadFilter();
-        hp.type = inst === 'shaker' ? 'bandpass' : 'highpass';
-        hp.frequency.setValueAtTime(inst === 'shaker' ? 6800 : 7800, time);
-        if (inst === 'shaker') hp.Q.value = 1.4;
+        hp.type = inst === 'shaker' || inst === 'shekere' ? 'bandpass' : 'highpass';
+        hp.frequency.setValueAtTime(
+          inst === 'shekere' ? 5400 : inst === 'shaker' ? 6800 : 7800,
+          time,
+        );
+        if (inst === 'shaker' || inst === 'shekere') hp.Q.value = 1.6;
         const g = ctx.createGain();
-        const decay = inst === 'hatOpen' ? 0.22 : inst === 'shaker' ? 0.065 : 0.042;
-        const amp = inst === 'shaker' ? 0.24 : 0.3;
+        const decay =
+          inst === 'hatOpen' ? 0.22 : inst === 'shekere' ? 0.085 : inst === 'shaker' ? 0.065 : 0.042;
+        const amp = inst === 'shaker' || inst === 'shekere' ? 0.26 : 0.3;
         g.gain.setValueAtTime(0.001, time);
-        g.gain.linearRampToValueAtTime(vel * amp, time + (inst === 'shaker' ? 0.012 : 0.003));
+        g.gain.linearRampToValueAtTime(vel * amp, time + (inst === 'shaker' || inst === 'shekere' ? 0.012 : 0.003));
         g.gain.exponentialRampToValueAtTime(0.001, time + decay);
         src.connect(hp);
         hp.connect(g);
@@ -833,6 +1027,46 @@ class ClubWorldAudioEngine {
         return;
       }
 
+      case 'bedSqueak': {
+        const f = midiToFreq(note);
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f * 1.4, time);
+        osc.frequency.exponentialRampToValueAtTime(f * 0.72, time + 0.09);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, time);
+        g.gain.linearRampToValueAtTime(vel * 0.28, time + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, time + 0.11);
+        osc.connect(g);
+        g.connect(outNode);
+        osc.start(time);
+        osc.stop(time + 0.13);
+        return;
+      }
+
+      case 'airhorn': {
+        const f = midiToFreq(note);
+        const lpf = ctx.createBiquadFilter();
+        lpf.type = 'lowpass';
+        lpf.frequency.setValueAtTime(3400, time);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, time);
+        g.gain.linearRampToValueAtTime(vel * 0.26, time + 0.01);
+        g.gain.setValueAtTime(vel * 0.24, time + dur * 0.8);
+        g.gain.exponentialRampToValueAtTime(0.001, time + dur + 0.12);
+        lpf.connect(g);
+        g.connect(outNode);
+        for (const mult of [1, 1.012, 1.498, 2.0]) {
+          const osc = ctx.createOscillator();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(f * mult, time);
+          osc.connect(lpf);
+          osc.start(time);
+          osc.stop(time + dur + 0.14);
+        }
+        return;
+      }
+
       case 'subBass':
       case 'uprightBass': {
         const f = midiToFreq(note);
@@ -857,23 +1091,25 @@ class ClubWorldAudioEngine {
         return;
       }
 
-      case 'reeseBass': {
+      case 'reeseBass':
+      case 'hoover': {
         const f = midiToFreq(note);
         const o1 = ctx.createOscillator();
         const o2 = ctx.createOscillator();
         o1.type = 'sawtooth';
         o2.type = 'sawtooth';
         o1.frequency.setValueAtTime(f, time);
-        o2.frequency.setValueAtTime(f * 1.008, time);
+        o2.frequency.setValueAtTime(f * (inst === 'hoover' ? 1.018 : 1.008), time);
         const lpf = ctx.createBiquadFilter();
         lpf.type = 'lowpass';
-        lpf.frequency.setValueAtTime(520, time);
-        lpf.frequency.linearRampToValueAtTime(920, time + dur * 0.5);
+        const baseF = inst === 'hoover' ? 1600 : 520;
+        lpf.frequency.setValueAtTime(baseF, time);
+        lpf.frequency.linearRampToValueAtTime(baseF * 1.7, time + dur * 0.5);
         lpf.frequency.linearRampToValueAtTime(340, time + dur);
-        lpf.Q.value = 3.2;
+        lpf.Q.value = 3.5;
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.001, time);
-        g.gain.linearRampToValueAtTime(vel * 0.34, time + 0.025);
+        g.gain.linearRampToValueAtTime(vel * 0.34, time + 0.02);
         g.gain.exponentialRampToValueAtTime(0.001, time + dur + 0.06);
         o1.connect(lpf);
         o2.connect(lpf);
@@ -888,6 +1124,7 @@ class ClubWorldAudioEngine {
 
       case 'organBass':
       case 'funkBass':
+      case 'slapBass':
       case 'acidBass': {
         const f = midiToFreq(note);
         const osc = ctx.createOscillator();
@@ -895,13 +1132,14 @@ class ClubWorldAudioEngine {
         osc.frequency.setValueAtTime(f, time);
         const lpf = ctx.createBiquadFilter();
         lpf.type = 'lowpass';
-        const peakFreq = inst === 'acidBass' ? 2100 : inst === 'organBass' ? 1400 : 1100;
+        const peakFreq =
+          inst === 'acidBass' ? 2200 : inst === 'slapBass' ? 1900 : inst === 'organBass' ? 1400 : 1100;
         lpf.frequency.setValueAtTime(peakFreq, time);
         lpf.frequency.exponentialRampToValueAtTime(240, time + Math.min(0.22, dur));
-        lpf.Q.value = inst === 'acidBass' ? 6.5 : 2.2;
+        lpf.Q.value = inst === 'acidBass' ? 6.5 : inst === 'slapBass' ? 3.2 : 2.2;
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.001, time);
-        g.gain.linearRampToValueAtTime(vel * 0.42, time + 0.008);
+        g.gain.linearRampToValueAtTime(vel * 0.42, time + 0.006);
         g.gain.exponentialRampToValueAtTime(0.001, time + dur + 0.04);
         osc.connect(lpf);
         lpf.connect(g);
@@ -929,11 +1167,21 @@ class ClubWorldAudioEngine {
       case 'pad':
       case 'brassHit': {
         const notes = (ev.chord ?? [ev.note ?? 60]).map((n) => n + transpose);
-        const perNoteGain = (vel * (inst === 'supersaw' ? 0.14 : inst === 'pad' ? 0.11 : 0.16)) / Math.sqrt(notes.length);
+        const perNoteGain =
+          (vel * (inst === 'supersaw' ? 0.14 : inst === 'pad' ? 0.11 : 0.16)) /
+          Math.sqrt(notes.length);
         const lpf = ctx.createBiquadFilter();
         lpf.type = 'lowpass';
         const openF =
-          inst === 'supersaw' ? 4200 : inst === 'pianoHouse' ? 3600 : inst === 'brassHit' ? 2800 : inst === 'rhodes' ? 1900 : 1200;
+          inst === 'supersaw'
+            ? 4200
+            : inst === 'pianoHouse'
+              ? 3600
+              : inst === 'brassHit'
+                ? 2800
+                : inst === 'rhodes'
+                  ? 1900
+                  : 1200;
         lpf.frequency.setValueAtTime(openF, time);
         if (inst === 'pianoHouse' || inst === 'rhodes') {
           lpf.frequency.exponentialRampToValueAtTime(750, time + Math.max(0.25, dur));
@@ -951,11 +1199,7 @@ class ClubWorldAudioEngine {
           const f = midiToFreq(n);
           const osc = ctx.createOscillator();
           osc.type =
-            inst === 'rhodes'
-              ? 'sine'
-              : inst === 'pianoHouse'
-                ? 'triangle'
-                : 'sawtooth';
+            inst === 'rhodes' ? 'sine' : inst === 'pianoHouse' ? 'triangle' : 'sawtooth';
           osc.frequency.setValueAtTime(f, time);
           osc.connect(lpf);
           osc.start(time);
@@ -985,9 +1229,11 @@ class ClubWorldAudioEngine {
       }
 
       case 'marimba':
+      case 'guitarPluck':
       case 'pluckedSynth':
       case 'acidLead':
       case 'whistleLead':
+      case 'talkbox':
       case 'chipArp': {
         const f = midiToFreq(note);
         const osc = ctx.createOscillator();
@@ -996,23 +1242,33 @@ class ClubWorldAudioEngine {
             ? 'sine'
             : inst === 'chipArp'
               ? 'square'
-              : 'sawtooth';
+              : inst === 'guitarPluck'
+                ? 'triangle'
+                : 'sawtooth';
         osc.frequency.setValueAtTime(f, time);
         const lpf = ctx.createBiquadFilter();
-        lpf.type = 'lowpass';
-        lpf.frequency.setValueAtTime(inst === 'acidLead' ? 3200 : inst === 'marimba' ? 2200 : 3800, time);
-        lpf.frequency.exponentialRampToValueAtTime(600, time + Math.min(0.24, dur));
-        lpf.Q.value = inst === 'acidLead' ? 5.5 : 1.4;
+        lpf.type = inst === 'talkbox' ? 'bandpass' : 'lowpass';
+        lpf.frequency.setValueAtTime(
+          inst === 'talkbox' ? 1100 : inst === 'acidLead' ? 3200 : inst === 'marimba' ? 2200 : 3800,
+          time,
+        );
+        if (inst === 'talkbox') {
+          lpf.frequency.linearRampToValueAtTime(1900, time + dur * 0.6);
+          lpf.Q.value = 5.0;
+        } else {
+          lpf.frequency.exponentialRampToValueAtTime(600, time + Math.min(0.24, dur));
+          lpf.Q.value = inst === 'acidLead' ? 5.5 : 1.4;
+        }
         const g = ctx.createGain();
         const atk = inst === 'whistleLead' ? 0.045 : 0.005;
         g.gain.setValueAtTime(0.001, time);
-        g.gain.linearRampToValueAtTime(vel * (inst === 'chipArp' ? 0.2 : 0.28), time + atk);
-        g.gain.exponentialRampToValueAtTime(0.001, time + dur + 0.08);
+        g.gain.linearRampToValueAtTime(vel * (inst === 'chipArp' ? 0.2 : 0.29), time + atk);
+        g.gain.exponentialRampToValueAtTime(0.001, time + dur + (inst === 'guitarPluck' ? 0.16 : 0.08));
         osc.connect(lpf);
         lpf.connect(g);
         g.connect(outNode);
         osc.start(time);
-        osc.stop(time + dur + 0.1);
+        osc.stop(time + dur + 0.18);
         return;
       }
 

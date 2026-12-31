@@ -2,7 +2,7 @@
   "entities": {
     "Mix": {
       "title": "Club World Mix",
-      "description": "A multi-track loop arrangement created in Club World Studio, either private in the owner's vault or published to the global community charts.",
+      "description": "A multi-track sound-block arrangement created in Club World Studio, either private in the owner's vault or published to the global community charts.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -45,11 +45,11 @@
         },
         "clips": {
           "type": "array",
-          "description": "Serialized timeline loop clips (max 160)"
+          "description": "Serialized timeline sound blocks (max 240)"
         },
         "trackStates": {
           "type": "array",
-          "description": "Per-track mixer state (gain, pan, muted, solo) for 8 tracks"
+          "description": "Per-track mixer state (gain, pan, muted, solo, kind) for 8 to 20 tracks"
         },
         "fxState": {
           "type": "object",
@@ -57,7 +57,19 @@
         },
         "customPattern": {
           "type": "object",
-          "description": "Optional custom 16-step beatmaker groove embedded in the mix"
+          "description": "Optional legacy custom 16-step beatmaker groove embedded in the mix"
+        },
+        "userLoops": {
+          "type": "array",
+          "description": "Optional custom Groove [G] and Hyper [H] sound blocks created in the mix (max 24)"
+        },
+        "loopStartBar": {
+          "type": "number",
+          "description": "Optional loop brace start bar (0-32)"
+        },
+        "loopEndBar": {
+          "type": "number",
+          "description": "Optional loop brace end bar (0-32)"
         },
         "isPublic": {
           "type": "boolean",
@@ -141,7 +153,7 @@
           "maxLength": 40
         }
       },
-      "required": ["ownerId", "djName", "homeClubId", "xp", "playedClubs", "updatedAt"]
+      "required": ["ownerId", "djName", "homeClubId", "bio", "xp", "playedClubs", "updatedAt"]
     },
     "MixLike": {
       "title": "Mix Like",

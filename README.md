@@ -1,49 +1,41 @@
-# Club World
+# Club World — PS2 eJay-Style Global Music Workstation
 
-**Club World** is an interactive multi-genre DJ studio, 8-track loop arranger, and global club music platform inspired by *eJay Clubworld* — expanded with fresh South African and modern underground genres.
+**Club World** is a full-viewport, browser-based music creation workstation faithfully modeled after **eJay Clubworld (PS2)** — featuring a tactile pointer-driven **3D Sound-Block Drag & Drop Arranger**, **16 stereo & generator tracks** (`01–12`, `G1–G2`, `H1–H2`), an interactive **3D Rotating Clubworld Globe**, and **14 global clubs (112 synthesized loops)** blending classic PS2 venues with South African and 2026 underground genres.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/clarkelucianot2-eng/club-world)
 
-## Global Clubs & Genres (10 Scenes)
+## 14 Global Clubs & Genres (112 Synthesized Sound Bricks)
 
-- **Johannesburg, South Africa** — **Amapiano** (`113 BPM`, F Minor) · Signature Log Drum synth, Jozi shaker pockets, Private School Rhodes
-- **Cape Town, South Africa** — **Afro House & Gqom** (`120 BPM`, G Minor) · Tribal congas, marimba hooks, broken Gqom bounce
-- **Ibiza, Spain** — **Classic House** (`124 BPM`, A Minor) · 909 terrace groove, euphoric house piano, Balearic funk bass
-- **Berlin, Germany** — **Melodic Techno** (`130 BPM`, D Minor) · Warehouse rumble kicks, 303 rolling acid bass, hypnotic arps
-- **London, UK** — **Drum & Bass** (`174 BPM`, F Minor) · Two-step Amen breaks, detuned Reese bass, liquid Rhodes
-- **East London, UK** — **UK Garage / 2-Step** (`132 BPM`, C Minor) · Swung 2-step drums, M1 organ bass, vocal chops
-- **Tokyo, Japan** — **Trance & Synthwave** (`138 BPM`, E Minor) · Rolling off-beat bass, neon supersaws, cyberpunk arps
-- **Atlanta, USA** — **Trap & Phonk** (`140 BPM`, C# Minor) · 808 slides, rattling trap hats, Drift Phonk Memphis cowbell
-- **Detroit, USA** — **Classic Hip-Hop** (`94 BPM`, B Minor) · Swung MPC boom-bap, warm upright bass, vinyl scratches
-- **Miami, USA** — **Future Bass & Hyperpop** (`150 BPM`, G Major) · Festival halftime drums, pumping supersaws, glitch arps
+- **South Africa & Latest 2026 Scenes**
+  - **Johannesburg** (*Konka / Maboneng*) — **Amapiano & Sgija** (`113 BPM`, F Minor)
+  - **Cape Town** (*Modular / Clifton*) — **Afro Tech & 3-Step** (`120 BPM`, G Minor)
+  - **Durban** (*Greyville Warehouse*) — **Durban Gqom** (`127 BPM`, C Minor)
+  - **East London** (*Hackney Pirate Vault*) — **UK Garage & Speed Garage** (`134 BPM`, C Minor)
+  - **Atlanta** (*Midnight Drift Pit*) — **Drift Phonk & Hard Trap** (`142 BPM`, C# Minor)
+  - **Rio × Newark** (*Favela Club Arena*) — **Baile Funk & Jersey Club** (`138 BPM`, D Minor)
+  - **Lagos** (*Victoria Island Deck*) — **Afrobeats & Alté** (`104 BPM`, A Minor)
+  - **Miami** (*Ocean Drive Arena*) — **Future Bass & Hyperpop** (`152 BPM`, G Major)
+- **Classic PS2 Clubworld Venues Reborn**
+  - **Ibiza** (*Amnesia Terrace*) — **Classic House** (`125 BPM`, A Minor)
+  - **Berlin** (*U60311 Vault*) — **Melodic & Acid Techno** (`132 BPM`, D Minor)
+  - **London** (*The End Basement*) — **Drum & Bass / Jungle** (`174 BPM`, F Minor)
+  - **Brooklyn** (*Brooklyn Bridge Crate*) — **Hip-Hop & Boom-Bap** (`94 BPM`, B Minor)
+  - **Tokyo** (*Zouk × Shibuya 99*) — **Trance & Synthwave** (`138 BPM`, E Minor)
+  - **Paris** (*Queen Club*) — **French Touch & Filter House** (`123 BPM`, F# Minor)
 
-## Features
+## Studio Modes
 
-- **Real-Time Polyphonic Web Audio Engine**: Zero external audio dependencies — synthesizes authentic Log Drums, 808/909/Gqom kicks, Reese/Acid/Organ basslines, Rhodes/Piano/Supersaw chords, and club FX directly in the browser.
-- **8-Track Color-Coded Loop Arranger**: Drag-and-drop stems across bars and tracks, cross-mix genres freely, mute/solo/gain per track, resize/duplicate clips, or auto-remix with one click.
-- **16-Step Beatmaker & Log Drum Lab**: Layer custom drums and pitched Amapiano log drums live over any arrangement.
-- **Live Club Stage & DJ FX Rack**: Audio-reactive Canvas club stage with dual turntables, spectrum wall, dancing crowd silhouettes, DJ LP/HP filter, club reverb, tempo-synced dub delay, and 6 live performance pads (Stutter 1/8, Sub Filter, Vinyl Brake, Dub Siren, Club Riser, Scratch Cut).
-- **16-Bit Stereo WAV Export**: Offline Web Audio rendering exports real `.wav` masters.
-- **Cloud Vault, Global Charts & Remixing**: Sign in with Google to save private mixes, publish to the Global Charts, like tracks, earn Producer XP, and remix other DJs' arrangements.
-
-## Deploy to Render
-
-This repository includes a [`render.yaml`](./render.yaml) Blueprint for one-click deployment on Render:
-
-1. Click the **Deploy to Render** button above (or open `https://render.com/deploy?repo=https://github.com/clarkelucianot2-eng/club-world`).
-2. Confirm the Blueprint (`club-world` Node Web Service) and click **Apply**.
-3. Once Render gives you your live URL (e.g. `https://club-world.onrender.com`), add that domain to **Firebase Authentication → Settings → Authorized domains** so Google Sign-In works on your Render URL.
+1. **Arranger (16 Tracks)**: Custom pointer-event drag & drop Sound-Block Vault (`DRUMS`, `BASS`, `KEYS`, `LEADS`, `VOX/FX`, `USER [G/H]`), snapping drop-zone ghost, left/right edge trim & loop-extension with visual cycle notches, smart overlap trimming, sub-bar snapping (`1B`, `1/2`, `1/4`), loop braces, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), and live channel trigger LEDs.
+2. **3D Club World Globe**: Drag-to-spin orthographic Earth globe with 14 club beacons and venue dossiers.
+3. **Groove Generator `[G]`**: 8-channel × 16-step drum & pitched Amapiano log-drum sequencer — save custom blocks directly onto Track `G1`.
+4. **Hyper Generator `[H]`**: 2-octave × 16-step synth & chord piano roll — save custom riffs directly onto Track `H1`.
+5. **Scratch Turntables**: Twin vinyl decks with live Arranger Deck A playback, real pointer-scrubbed Scratch Deck B, 6 selectable scratch records, crossfader, and transformer cut.
+6. **Live Jam Pads**: 16 MPC performance pads (`1-4 / Q-R / A-F / Z-V`), reactive Club Stage visualizer, and `REC TO ARRANGER`.
+7. **Global Charts & DJ Vault**: Save unlimited mixes, publish to Global Charts, like/remix community tracks, earn Producer XP, and export **16-bit Stereo WAV** masters offline.
 
 ## Local Development
 
 ```bash
 npm install
 npm run dev
-```
-
-To build and run the production Node server locally:
-
-```bash
-npm run build
-npm start
 ```

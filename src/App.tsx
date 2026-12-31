@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { CLUB_BY_ID, CLUBS, LOOP_BY_ID } from './audio/clubs';
+import { CLUB_BY_ID, CLUBS } from './audio/clubs';
 import { audioEngine } from './audio/engine';
 import { auth, getStandaloneBrowserUrl, signInWithGoogle, signOutUser } from './firebase';
 import {
@@ -15,15 +15,16 @@ import {
   toggleMixVisibility,
 } from './services/firestoreService';
 import { TopBar } from './components/TopBar';
-import { ClubWorldMap } from './components/ClubWorldMap';
-import { SampleCrate } from './components/SampleCrate';
-import { TimelineArranger } from './components/TimelineArranger';
-import { ClubStageBooth } from './components/ClubStageBooth';
+import { EjayArranger } from './components/EjayArranger';
+import { ClubWorldGlobe } from './components/ClubWorldGlobe';
+import { GrooveGenerator } from './components/GrooveGenerator';
+import { HyperGenerator } from './components/HyperGenerator';
+import { ScratchDeck } from './components/ScratchDeck';
+import { LiveJamPads } from './components/LiveJamPads';
 import { CommunityCharts } from './components/CommunityCharts';
 import { DjVault } from './components/DjVault';
 import { SaveMixModal } from './components/SaveMixModal';
 import type {
-  AppView,
   ClubDefinition,
   CustomPattern,
   DjProfile,
@@ -31,24 +32,34 @@ import type {
   LoopDefinition,
   MixDocument,
   MixLike,
+  StudioMode,
   TimelineClip,
   TrackState,
 } from './types';
 
 function makeDefaultTracks(): TrackState[] {
-  const names = [
-    'TRK 1 · DRUMS',
-    'TRK 2 · CHORDS',
-    'TRK 3 · BASS',
-    'TRK 4 · LOG/LEAD',
-    'TRK 5 · PERC',
-    'TRK 6 · MELODY',
-    'TRK 7 · FX/VOX',
-    'TRK 8 · BONUS',
+  const specs: { name: string; kind: 'audio' | 'G' | 'H' }[] = [
+    { name: 'DRUMS A', kind: 'audio' },
+    { name: 'PERC B', kind: 'audio' },
+    { name: 'KEYS / PAD', kind: 'audio' },
+    { name: 'SUB BASS', kind: 'audio' },
+    { name: 'LOG / BASS', kind: 'audio' },
+    { name: 'LEAD / ARP', kind: 'audio' },
+    { name: 'VOX / FX', kind: 'audio' },
+    { name: 'STABS', kind: 'audio' },
+    { name: 'LAYER 09', kind: 'audio' },
+    { name: 'LAYER 10', kind: 'audio' },
+    { name: 'LAYER 11', kind: 'audio' },
+    { name: 'LAYER 12', kind: 'audio' },
+    { name: 'GROOVE A', kind: 'G' },
+    { name: 'GROOVE B', kind: 'G' },
+    { name: 'HYPER A', kind: 'H' },
+    { name: 'HYPER B', kind: 'H' },
   ];
-  return names.map((name, index) => ({
+  return specs.map((s, index) => ({
     index,
-    name,
+    name: s.name,
+    kind: s.kind,
     gain: 0.88,
     pan: 0,
     muted: false,
@@ -56,15 +67,31 @@ function makeDefaultTracks(): TrackState[] {
   }));
 }
 
-function makeDefaultCustomPattern(): CustomPattern {
+function normalizeTracks(incoming?: TrackState[]): TrackState[] {
+  const base = makeDefaultTracks();
+  if (!incoming || incoming.length === 0) return base;
+  return base.map((def, i) => {
+    const src = incoming[i];
+    if (!src) return def;
+    return {
+      ...def,
+      gain: typeof src.gain === 'number' ? src.gain : def.gain,
+      pan: typeof src.pan === 'number' ? src.pan : def.pan,
+      muted: Boolean(src.muted),
+      solo: Boolean(src.solo),
+    };
+  });
+}
+
+function makeEmptyCustomPattern(): CustomPattern {
   return {
     enabled: false,
-    name: 'Custom Log Beat',
-    kick: [true, false, false, false, true, false, false, false, true, false, false, false, true, false, false, false],
-    snare: [false, false, false, false, true, false, false, false, false, false, false, false, true, false, false, false],
-    hat: [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false],
-    logdrum: [true, false, false, true, false, false, true, false, false, false, true, false, false, true, false, false],
-    logdrumNotes: [41, 41, 41, 44, 41, 41, 41, 41, 41, 41, 48, 41, 41, 44, 41, 41],
+    name: 'Legacy',
+    kick: new Array(16).fill(false),
+    snare: new Array(16).fill(false),
+    hat: new Array(16).fill(false),
+    logdrum: new Array(16).fill(false),
+    logdrumNotes: new Array(16).fill(41),
   };
 }
 
@@ -75,10 +102,59 @@ function clipsFromClub(club: ClubDefinition): TimelineClip[] {
   }));
 }
 
+/** Smart overlap resolution on a single track so sound bricks never pile on top of each other */
+function resolveTrackOverlaps(
+  existing: TimelineClip[],
+  incoming: TimelineClip,
+): TimelineClip[] {
+  const inStart = incoming.startBar;
+  const inEnd = incoming.startBar + incoming.lengthBars;
+  const out: TimelineClip[] = [];
+
+  for (const c of existing) {
+    if (c.id === incoming.id) continue;
+    if (c.trackIndex !== incoming.trackIndex) {
+      out.push(c);
+      continue;
+    }
+    const cStart = c.startBar;
+    const cEnd = c.startBar + c.lengthBars;
+    if (cEnd <= inStart || cStart >= inEnd) {
+      out.push(c);
+      continue;
+    }
+    // Trim left portion if it protrudes before incoming block
+    if (cStart < inStart) {
+      const leftLen = Number((inStart - cStart).toFixed(2));
+      if (leftLen >= 0.25) {
+        out.push({ ...c, lengthBars: leftLen });
+      }
+    }
+    // Trim right portion if it protrudes after incoming block
+    if (cEnd > inEnd) {
+      const rightLen = Number((cEnd - inEnd).toFixed(2));
+      if (rightLen >= 0.25) {
+        out.push({
+          ...c,
+          id: `${c.id}-r-${Math.random().toString(36).slice(2, 5)}`,
+          startBar: Number(inEnd.toFixed(2)),
+          lengthBars: rightLen,
+        });
+      }
+    }
+  }
+
+  out.push(incoming);
+  return out;
+}
+
+const MAX_HISTORY = 30;
+
 export const App: React.FC = () => {
-  const [activeView, setActiveView] = useState<AppView>('clubs');
+  const [activeMode, setActiveMode] = useState<StudioMode>('arranger');
+  const [showGlobe, setShowGlobe] = useState(false);
   const [activeClubId, setActiveClubId] = useState<string>('joburg-amapiano');
-  const [mixTitle, setMixTitle] = useState<string>('Maboneng Sunset Groove');
+  const [mixTitle, setMixTitle] = useState<string>('Konka Sunset Session');
   const [editingMixId, setEditingMixId] = useState<string | undefined>(undefined);
   const [editingIsPublic, setEditingIsPublic] = useState<boolean>(true);
   const [remixedFrom, setRemixedFrom] = useState<{ id: string; title: string } | null>(null);
@@ -86,21 +162,59 @@ export const App: React.FC = () => {
   const [bpm, setBpm] = useState<number>(113);
   const [transpose, setTranspose] = useState<number>(0);
   const [bars, setBars] = useState<number>(8);
+  const [loopStartBar, setLoopStartBar] = useState<number>(0);
+  const [loopEndBar, setLoopEndBar] = useState<number>(8);
+
   const [clips, setClips] = useState<TimelineClip[]>(() => clipsFromClub(CLUBS[0]));
+  const [userLoops, setUserLoops] = useState<LoopDefinition[]>([]);
   const [trackStates, setTrackStates] = useState<TrackState[]>(makeDefaultTracks);
   const [fxState, setFxState] = useState<FxState>({
     filter: 0,
     resonance: 0.25,
-    reverb: 0.2,
-    delay: 0.14,
-    masterGain: 0.88,
+    reverb: 0.18,
+    delay: 0.12,
+    masterGain: 0.9,
   });
-  const [customPattern, setCustomPattern] = useState<CustomPattern>(makeDefaultCustomPattern);
+  const [customPattern, setCustomPattern] = useState<CustomPattern>(makeEmptyCustomPattern);
+
+  // Undo / Redo clip history
+  const [historyPast, setHistoryPast] = useState<TimelineClip[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<TimelineClip[][]>([]);
+
+  const commitClips = useCallback((updater: (prev: TimelineClip[]) => TimelineClip[]) => {
+    setClips((prev) => {
+      const next = updater(prev);
+      setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), prev]);
+      setHistoryFuture([]);
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (past.length === 0) return past;
+      const previous = past[past.length - 1];
+      setHistoryFuture((fut) => [clips, ...fut.slice(0, MAX_HISTORY - 1)]);
+      setClips(previous);
+      return past.slice(0, -1);
+    });
+  }, [clips]);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((fut) => {
+      if (fut.length === 0) return fut;
+      const next = fut[0];
+      setHistoryPast((past) => [...past.slice(-(MAX_HISTORY - 1)), clips]);
+      setClips(next);
+      return fut.slice(1);
+    });
+  }, [clips]);
 
   // Playback UI state
   const [isPlaying, setIsPlaying] = useState(false);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [currentStep, setCurrentStep] = useState(0);
+  const [activeTracks, setActiveTracks] = useState<Set<number>>(new Set());
   const [previewLoopId, setPreviewLoopId] = useState<string | null>(null);
   const [playingChartMixId, setPlayingChartMixId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -112,77 +226,91 @@ export const App: React.FC = () => {
   const [userMixes, setUserMixes] = useState<MixDocument[]>([]);
   const [mixLikes, setMixLikes] = useState<MixLike[]>([]);
   const [showSaveModal, setShowSaveModal] = useState(false);
-  const [authBanner, setAuthBanner] = useState<{ message: string; standaloneUrl?: string } | null>(
-    null,
-  );
+  const [authBanner, setAuthBanner] = useState<{ message: string; standaloneUrl?: string } | null>(null);
   const [toast, setToast] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const activeClub = CLUB_BY_ID[activeClubId] || CLUBS[0];
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((text: string, kind: 'success' | 'error' = 'success') => {
     setToast({ text, kind });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 3600);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Sync theme accent CSS variable to active club
   useEffect(() => {
     document.documentElement.style.setProperty('--club-accent', activeClub.theme.accent);
   }, [activeClub]);
 
-  // Sync studio state into Web Audio Engine
   useEffect(() => {
     audioEngine.updateState({
       bpm,
       transpose,
       bars,
+      loopStartBar,
+      loopEndBar,
       clips,
+      userLoops,
       trackStates,
       fxState,
       customPattern,
       loopEnabled,
     });
-  }, [bpm, transpose, bars, clips, trackStates, fxState, customPattern, loopEnabled]);
+  }, [bpm, transpose, bars, loopStartBar, loopEndBar, clips, userLoops, trackStates, fxState, customPattern, loopEnabled]);
 
-  // Subscribe to step updates from audio engine
   useEffect(() => {
-    return audioEngine.subscribeStep((step) => {
+    const unsubStep = audioEngine.subscribeStep((step) => {
       setCurrentStep(step);
       setIsPlaying(audioEngine.getPlaying());
     });
+    const unsubTrk = audioEngine.subscribeTrackActivity((tracks) => {
+      setActiveTracks(new Set(tracks));
+    });
+    return () => {
+      unsubStep();
+      unsubTrk();
+    };
   }, []);
 
-  // Spacebar play/pause shortcut
+  // Global Keyboard Shortcuts: Space (Play/Pause), Ctrl+Z (Undo), Ctrl+Y / Ctrl+Shift+Z (Redo)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+
       if (e.code === 'Space') {
         e.preventDefault();
         if (audioEngine.getPlaying()) {
           audioEngine.pause();
           setIsPlaying(false);
         } else {
+          setPreviewLoopId(null);
           audioEngine.start();
           setIsPlaying(true);
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [handleUndo, handleRedo]);
 
-  // Public Community Charts listener (filtered with where('isPublic', '==', true))
+  // Public Community Charts listener
   useEffect(() => {
     const unsubPublic = subscribePublicMixes(
       (rows) => setPublicMixes(rows),
-      (err) => console.warn('Public mixes subscription warning:', err.message),
+      (err) => console.warn('Public mixes warning:', err.message),
     );
     return () => unsubPublic();
   }, []);
 
-  // Auth-gated listeners (user vault, DJ profile, community likes)
+  // Auth-gated listeners
   useEffect(() => {
     let unsubUserMixes: (() => void) | null = null;
     let unsubLikes: (() => void) | null = null;
@@ -200,25 +328,23 @@ export const App: React.FC = () => {
         setMixLikes([]);
         return;
       }
-
       setAuthBanner(null);
 
       void loadOrInitDjProfile(
         currentUser.uid,
-        currentUser.displayName || currentUser.email?.split('@')[0] || 'Resident DJ',
+        currentUser.displayName || 'Resident DJ',
       )
         .then((prof) => setProfile(prof))
-        .catch((err) => console.warn('Profile load failed:', err));
+        .catch((err) => console.warn('Profile load warning:', err));
 
       unsubUserMixes = subscribeUserMixes(
         currentUser.uid,
         (rows) => setUserMixes(rows),
-        (err) => console.warn('User mixes error:', err.message),
+        (err) => console.warn('User mixes warning:', err.message),
       );
-
       unsubLikes = subscribeMixLikes(
         (rows) => setMixLikes(rows),
-        (err) => console.warn('Likes error:', err.message),
+        (err) => console.warn('Likes warning:', err.message),
       );
     });
 
@@ -235,14 +361,14 @@ export const App: React.FC = () => {
       const updated: DjProfile = {
         ...profile,
         xp: profile.xp + xpGain,
-        playedClubs: Array.from(new Set([...profile.playedClubs, clubIdToRecord])),
+        playedClubs: Array.from(new Set([...profile.playedClubs, clubIdToRecord])).slice(0, 20),
         updatedAt: new Date().toISOString(),
       };
       setProfile(updated);
       try {
         await saveDjProfile(updated);
       } catch {
-        // Non-blocking XP update
+        // non-blocking
       }
     },
     [user, profile],
@@ -264,34 +390,41 @@ export const App: React.FC = () => {
     return null;
   };
 
-  const handleSignOut = async () => {
-    await signOutUser();
-    showToast('Signed out');
-  };
-
-  const handleEnterClub = (club: ClubDefinition, autoPlay: boolean) => {
+  const handleSelectClubFromGlobe = (
+    club: ClubDefinition,
+    loadStarter: boolean,
+    autoPlay: boolean,
+  ) => {
     audioEngine.stopPreview();
     setPreviewLoopId(null);
     setPlayingChartMixId(null);
     setActiveClubId(club.id);
-    setBpm(club.bpm);
-    setTranspose(0);
-    setBars(8);
-    setClips(clipsFromClub(club));
-    setTrackStates(makeDefaultTracks());
-    setMixTitle(`${club.city} ${club.genre} Session`);
-    setEditingMixId(undefined);
-    setRemixedFrom(null);
-    setActiveView('studio');
-
+    setShowGlobe(false);
+    setActiveMode('arranger');
     void awardXpAndClub(15, club.id);
+
+    if (loadStarter) {
+      setBpm(club.bpm);
+      setTranspose(0);
+      setBars(8);
+      setLoopStartBar(0);
+      setLoopEndBar(8);
+      commitClips(() => clipsFromClub(club));
+      setTrackStates(makeDefaultTracks());
+      setMixTitle(`${club.city} ${club.genre} Session`);
+      setEditingMixId(undefined);
+      setRemixedFrom(null);
+      showToast(`Loaded ${club.city} (${club.clubName}) starter song`);
+    } else {
+      showToast(`Switched crate to ${club.city} · ${club.genre}`);
+    }
 
     if (autoPlay) {
       audioEngine.stop();
       window.setTimeout(() => {
         audioEngine.start();
         setIsPlaying(true);
-      }, 40);
+      }, 45);
     }
   };
 
@@ -326,113 +459,84 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAddLoopToTimeline = (loop: LoopDefinition) => {
-    const preferredTrack =
-      loop.category === 'drums'
-        ? 0
-        : loop.category === 'chords'
-          ? 1
-          : loop.category === 'bass'
-            ? 2
-            : loop.category === 'lead'
-              ? 3
-              : 6;
-
-    // Find next open bar on preferred track or fallback lane
-    let chosenTrack = preferredTrack;
-    let chosenBar = 0;
-    const occupied = (t: number, b: number) =>
-      clips.some((c) => c.trackIndex === t && b >= c.startBar && b < c.startBar + c.lengthBars);
-
-    let found = false;
-    for (let b = 0; b < bars; b += loop.bars) {
-      if (!occupied(preferredTrack, b)) {
-        chosenBar = b;
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      for (let t = 0; t < 8; t++) {
-        if (!occupied(t, 0)) {
-          chosenTrack = t;
-          chosenBar = 0;
-          break;
-        }
-      }
-    }
-
+  // Arranger Clip Mutations (with Smart Overlap Resolution + Undo History)
+  const handlePlaceClip = (
+    loopId: string,
+    trackIndex: number,
+    startBar: number,
+    lengthBars = 2,
+  ) => {
+    const safeStart = Math.max(0, Math.min(bars - 0.25, Number(startBar.toFixed(2))));
+    const safeLen = Math.max(0.25, Math.min(bars - safeStart, Number(lengthBars.toFixed(2))));
     const newClip: TimelineClip = {
-      id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      loopId: loop.id,
-      trackIndex: chosenTrack,
-      startBar: chosenBar,
-      lengthBars: Math.min(loop.bars * 2, bars - chosenBar),
-    };
-    setClips((prev) => [...prev, newClip]);
-    showToast(`Added "${loop.name}" to Track ${chosenTrack + 1}`);
-  };
-
-  const handleDropLoopAt = (loopId: string, trackIndex: number, startBar: number) => {
-    const loopDef = LOOP_BY_ID[loopId];
-    if (!loopDef) return;
-    const newClip: TimelineClip = {
-      id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       loopId,
       trackIndex,
-      startBar,
-      lengthBars: Math.min(loopDef.bars * 2, bars - startBar),
+      startBar: safeStart,
+      lengthBars: safeLen,
     };
-    setClips((prev) => [...prev, newClip]);
+    commitClips((prev) => resolveTrackOverlaps(prev, newClip));
   };
 
-  const handleMoveClip = (clipId: string, trackIndex: number, startBar: number) => {
-    setClips((prev) =>
-      prev.map((c) =>
-        c.id === clipId
-          ? {
-              ...c,
-              trackIndex,
-              startBar: Math.max(0, Math.min(bars - 1, startBar)),
-              lengthBars: Math.min(c.lengthBars, bars - startBar),
-            }
-          : c,
-      ),
-    );
+  const handleMoveClip = (
+    clipId: string,
+    trackIndex: number,
+    startBar: number,
+    clone: boolean,
+  ) => {
+    const src = clips.find((c) => c.id === clipId);
+    if (!src) return;
+    const safeStart = Math.max(0, Math.min(bars - 0.25, Number(startBar.toFixed(2))));
+    const safeLen = Math.max(0.25, Math.min(bars - safeStart, src.lengthBars));
+    const moved: TimelineClip = {
+      ...src,
+      id: clone ? `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}` : src.id,
+      trackIndex,
+      startBar: safeStart,
+      lengthBars: safeLen,
+    };
+    commitClips((prev) => resolveTrackOverlaps(clone ? prev : prev.filter((c) => c.id !== src.id), moved));
   };
 
-  const handleResizeClip = (clipId: string, deltaBars: number) => {
-    setClips((prev) =>
-      prev.map((c) => {
-        if (c.id !== clipId) return c;
-        const maxLen = Math.min(16, bars - c.startBar);
-        const nextLen = Math.max(1, Math.min(maxLen, c.lengthBars + deltaBars));
-        return { ...c, lengthBars: nextLen };
-      }),
-    );
+  const handleResizeClip = (clipId: string, newStartBar: number, newLengthBars: number) => {
+    const src = clips.find((c) => c.id === clipId);
+    if (!src) return;
+    const safeStart = Math.max(0, Math.min(bars - 0.25, Number(newStartBar.toFixed(2))));
+    const safeLen = Math.max(0.25, Math.min(bars - safeStart, Number(newLengthBars.toFixed(2))));
+    const updated: TimelineClip = { ...src, startBar: safeStart, lengthBars: safeLen };
+    commitClips((prev) => resolveTrackOverlaps(prev, updated));
   };
 
   const handleDuplicateClip = (clipId: string) => {
     const src = clips.find((c) => c.id === clipId);
     if (!src) return;
-    const nextStart = src.startBar + src.lengthBars;
+    const nextStart = Number((src.startBar + src.lengthBars).toFixed(2));
     if (nextStart >= bars) {
-      showToast('Extend bar length to duplicate past the end of the timeline.', 'error');
+      showToast('Extend bar length to duplicate past the end.', 'error');
       return;
     }
-    setClips((prev) => [
-      ...prev,
-      {
-        ...src,
-        id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        startBar: nextStart,
-        lengthBars: Math.min(src.lengthBars, bars - nextStart),
-      },
-    ]);
+    const copy: TimelineClip = {
+      ...src,
+      id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      startBar: nextStart,
+      lengthBars: Math.min(src.lengthBars, bars - nextStart),
+    };
+    commitClips((prev) => resolveTrackOverlaps(prev, copy));
   };
 
   const handleDeleteClip = (clipId: string) => {
-    setClips((prev) => prev.filter((c) => c.id !== clipId));
+    commitClips((prev) => prev.filter((c) => c.id !== clipId));
+  };
+
+  const handleSaveUserLoop = (loop: LoopDefinition, dropOnTrackIndex?: number) => {
+    setUserLoops((prev) => [loop, ...prev.slice(0, 23)]);
+    if (typeof dropOnTrackIndex === 'number') {
+      handlePlaceClip(loop.id, dropOnTrackIndex, 0, Math.min(4, bars));
+      setActiveMode('arranger');
+      showToast(`Saved ${loop.code} "${loop.name}" & dropped onto Track ${loop.userSource === 'G' ? 'G1' : 'H1'}!`);
+    } else {
+      showToast(`Saved ${loop.code} "${loop.name}" to USER [G/H] Crate!`);
+    }
   };
 
   const handleAutoRemix = () => {
@@ -442,12 +546,12 @@ export const App: React.FC = () => {
     const chords = club.loops.filter((l) => l.category === 'chords');
     const leads = club.loops.filter((l) => l.category === 'lead');
     const fx = club.loops.filter((l) => l.category === 'fx');
-
     const pick = <T,>(arr: T[]): T | undefined => arr[Math.floor(Math.random() * arr.length)];
-    const generated: TimelineClip[] = [];
+
+    const next: TimelineClip[] = [];
     const push = (l: LoopDefinition | undefined, trackIndex: number, startBar: number, lengthBars: number) => {
       if (!l || startBar >= bars) return;
-      generated.push({
+      next.push({
         id: `remix-${trackIndex}-${startBar}-${Math.random().toString(36).slice(2, 6)}`,
         loopId: l.id,
         trackIndex,
@@ -457,21 +561,20 @@ export const App: React.FC = () => {
     };
 
     push(pick(drums), 0, 0, bars);
-    push(pick(chords), 1, 0, bars);
-    push(pick(bass), 2, 2, bars - 2);
-    push(pick(leads), 3, 4, bars - 4);
-    push(pick(fx), 4, Math.max(0, bars - 2), 2);
-    // Cross-genre spice: layer a surprise drum/bass accent from another club!
-    const otherClub = CLUBS[Math.floor(Math.random() * CLUBS.length)];
-    push(pick(otherClub.loops.filter((l) => l.category === 'fx' || l.category === 'drums')), 5, 4, Math.min(4, bars - 4));
+    push(pick(chords), 2, 0, bars);
+    push(pick(bass), 3, 2, bars - 2);
+    push(pick(leads), 5, 4, bars - 4);
+    push(pick(fx), 6, Math.max(0, bars - 2), 2);
+    const spiceClub = CLUBS[Math.floor(Math.random() * CLUBS.length)];
+    push(pick(spiceClub.loops.filter((l) => l.category === 'drums' || l.category === 'lead')), 7, 4, Math.min(4, bars - 4));
 
-    setClips(generated);
-    showToast(`Auto-remixed with a ${otherClub.city} cross-genre layer!`);
+    commitClips(() => next);
+    showToast(`Remixed with ${spiceClub.city} (${spiceClub.genre}) flavor!`);
   };
 
   const handleExportWav = async () => {
     if (clips.length === 0 && !customPattern.enabled) {
-      showToast('Add at least one loop clip before exporting WAV.', 'error');
+      showToast('Drop at least one sound brick onto the timeline first.', 'error');
       return;
     }
     setIsExporting(true);
@@ -479,14 +582,13 @@ export const App: React.FC = () => {
       const blob = await audioEngine.exportWav();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const safeName = (mixTitle || 'club-world-mix').replace(/[^a-z0-9-_]+/gi, '_').toLowerCase();
       a.href = url;
-      a.download = `${safeName}_${bpm}bpm.wav`;
+      a.download = `${(mixTitle || 'club-world').replace(/[^a-z0-9-_]+/gi, '_').toLowerCase()}_${bpm}bpm.wav`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      showToast('Exported 16-bit stereo WAV master!');
+      showToast('Rendered 16-bit Stereo WAV master!');
       void awardXpAndClub(35, activeClubId);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'WAV export failed.', 'error');
@@ -501,14 +603,12 @@ export const App: React.FC = () => {
       activeUser = await handleSignIn();
       if (!activeUser) return;
     }
-
     const now = new Date().toISOString();
     const payload: Omit<MixDocument, 'id'> = {
       ownerId: activeUser.uid,
       ownerName:
         profile?.djName ||
         activeUser.displayName ||
-        activeUser.email?.split('@')[0] ||
         'Resident DJ',
       title,
       clubId: activeClub.id,
@@ -520,6 +620,9 @@ export const App: React.FC = () => {
       trackStates,
       fxState,
       customPattern,
+      userLoops,
+      loopStartBar,
+      loopEndBar,
       isPublic,
       remixedFromId: remixedFrom?.id,
       remixedFromTitle: remixedFrom?.title,
@@ -533,29 +636,26 @@ export const App: React.FC = () => {
       setMixTitle(title);
       setEditingIsPublic(isPublic);
       setShowSaveModal(false);
-      showToast(
-        isPublic ? 'Published to Global Charts! (+50 XP)' : 'Saved to My Vault! (+30 XP)',
-      );
+      showToast(isPublic ? 'Published to Global Charts (+50 XP)' : 'Saved to Vault (+30 XP)');
       void awardXpAndClub(isPublic ? 50 : 30, activeClub.id);
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Could not save mix. Please try again.',
-        'error',
-      );
+      showToast(err instanceof Error ? err.message : 'Could not save mix.', 'error');
     }
   };
 
-  const loadMixIntoStudio = (mix: MixDocument, asRemix: boolean, switchToStudio: boolean) => {
+  const loadMixIntoStudio = (mix: MixDocument, asRemix: boolean, switchMode: boolean) => {
     setActiveClubId(CLUB_BY_ID[mix.clubId] ? mix.clubId : 'joburg-amapiano');
     setBpm(mix.bpm);
     setTranspose(mix.transpose ?? 0);
     setBars(mix.bars);
-    setClips(mix.clips);
-    setTrackStates(mix.trackStates?.length === 8 ? mix.trackStates : makeDefaultTracks());
-    setFxState(mix.fxState || { filter: 0, resonance: 0.25, reverb: 0.2, delay: 0.14, masterGain: 0.88 });
-    if (mix.customPattern) {
-      setCustomPattern(mix.customPattern);
-    }
+    setLoopStartBar(mix.loopStartBar ?? 0);
+    setLoopEndBar(mix.loopEndBar ?? mix.bars);
+    commitClips(() => mix.clips);
+    setUserLoops(mix.userLoops || []);
+    setTrackStates(normalizeTracks(mix.trackStates));
+    setFxState(mix.fxState || { filter: 0, resonance: 0.25, reverb: 0.18, delay: 0.12, masterGain: 0.9 });
+    if (mix.customPattern) setCustomPattern(mix.customPattern);
+
     if (asRemix) {
       setMixTitle(`${mix.title} (Remix)`);
       setEditingMixId(undefined);
@@ -571,47 +671,19 @@ export const App: React.FC = () => {
           : null,
       );
     }
-    if (switchToStudio) {
-      setActiveView('studio');
-    }
-  };
-
-  const handlePlayChartMix = (mix: MixDocument) => {
-    if (isPlaying && playingChartMixId === mix.id) {
-      handleStop();
-      return;
-    }
-    loadMixIntoStudio(mix, false, false);
-    setPlayingChartMixId(mix.id || null);
-    audioEngine.stop();
-    window.setTimeout(() => {
-      audioEngine.start();
-      setIsPlaying(true);
-    }, 50);
-  };
-
-  const handleToggleLike = async (mixId: string, currentlyLiked: boolean) => {
-    let activeUser = user;
-    if (!activeUser) {
-      activeUser = await handleSignIn();
-      if (!activeUser) return;
-    }
-    try {
-      await toggleMixLike(mixId, activeUser.uid, currentlyLiked);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update like.', 'error');
-    }
+    if (switchMode) setActiveMode('arranger');
   };
 
   const djDisplayName =
-    profile?.djName || user?.displayName || user?.email?.split('@')[0] || 'Guest DJ';
+    profile?.djName || user?.displayName || 'Guest DJ';
 
   return (
-    <div className="app-shell">
+    <div className="daw-shell">
       <TopBar
-        activeView={activeView}
-        onChangeView={setActiveView}
+        activeMode={activeMode}
+        onChangeMode={setActiveMode}
         activeClub={activeClub}
+        onOpenGlobe={() => setShowGlobe(true)}
         isPlaying={isPlaying}
         loopEnabled={loopEnabled}
         currentStep={currentStep}
@@ -628,7 +700,7 @@ export const App: React.FC = () => {
         onExportWav={() => void handleExportWav()}
         onOpenSaveModal={() => setShowSaveModal(true)}
         onSignIn={() => void handleSignIn()}
-        onSignOut={() => void handleSignOut()}
+        onSignOut={() => void signOutUser()}
       />
 
       {authBanner && (
@@ -640,115 +712,162 @@ export const App: React.FC = () => {
                 Open in Browser to Sign In
               </a>
             )}
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setAuthBanner(null)}
-            >
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAuthBanner(null)}>
               Dismiss
             </button>
           </div>
         </div>
       )}
 
-      <main style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-        {activeView === 'clubs' && (
-          <ClubWorldMap
-            activeClubId={activeClub.id}
-            playedClubs={profile?.playedClubs || [activeClub.id]}
-            onEnterClub={handleEnterClub}
+      <main className="daw-main">
+        {activeMode === 'arranger' && (
+          <EjayArranger
+            activeClub={activeClub}
+            mixTitle={mixTitle}
+            onMixTitleChange={setMixTitle}
+            bars={bars}
+            onBarsChange={(nextBars) => {
+              setBars(nextBars);
+              setLoopEndBar((e) => Math.min(nextBars, e === bars ? nextBars : e));
+              setLoopStartBar((s) => Math.min(nextBars - 1, s));
+              commitClips((prev) =>
+                prev
+                  .filter((c) => c.startBar < nextBars)
+                  .map((c) => ({ ...c, lengthBars: Math.min(c.lengthBars, nextBars - c.startBar) })),
+              );
+            }}
+            loopStartBar={loopStartBar}
+            loopEndBar={loopEndBar}
+            onLoopRangeChange={(s, e) => {
+              setLoopStartBar(s);
+              setLoopEndBar(e);
+            }}
+            clips={clips}
+            userLoops={userLoops}
+            trackStates={trackStates}
+            activeTracks={activeTracks}
+            currentStep={currentStep}
+            isPlaying={isPlaying}
+            previewLoopId={previewLoopId}
+            fxState={fxState}
+            canUndo={historyPast.length > 0}
+            canRedo={historyFuture.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onPreviewToggle={handlePreviewToggle}
+            onSeekBar={(b) => audioEngine.seekToBar(b)}
+            onPlaceClip={handlePlaceClip}
+            onMoveClip={handleMoveClip}
+            onResizeClip={handleResizeClip}
+            onDeleteClip={handleDeleteClip}
+            onDuplicateClip={handleDuplicateClip}
+            onUpdateTrack={(trackIndex, patch) =>
+              setTrackStates((prev) =>
+                prev.map((t) => (t.index === trackIndex ? { ...t, ...patch } : t)),
+              )
+            }
+            onFxChange={(patch) => setFxState((prev) => ({ ...prev, ...patch }))}
+            onLoadStarterGroove={() => {
+              commitClips(() => clipsFromClub(activeClub));
+              setBpm(activeClub.bpm);
+              setLoopStartBar(0);
+              setLoopEndBar(bars);
+              showToast(`Loaded ${activeClub.city} starter song`);
+            }}
+            onAutoRemix={handleAutoRemix}
+            onClearTimeline={() => {
+              commitClips(() => []);
+              showToast('Timeline cleared (Ctrl+Z to undo)');
+            }}
+            onOpenMode={(mode) => setActiveMode(mode)}
           />
         )}
 
-        {activeView === 'studio' && (
-          <section className="main-content">
-            <div className="studio-layout">
-              <SampleCrate
-                activeClubId={activeClub.id}
-                previewLoopId={previewLoopId}
-                onPreviewToggle={handlePreviewToggle}
-                onAddLoopToTimeline={handleAddLoopToTimeline}
-                onDragStartLoop={() => {
-                  /* drag data handled in crate */
-                }}
-              />
-
-              <div className="studio-main-col">
-                <TimelineArranger
-                  activeClub={activeClub}
-                  mixTitle={mixTitle}
-                  onMixTitleChange={setMixTitle}
-                  bars={bars}
-                  onBarsChange={(nextBars) => {
-                    setBars(nextBars);
-                    setClips((prev) =>
-                      prev
-                        .filter((c) => c.startBar < nextBars)
-                        .map((c) => ({
-                          ...c,
-                          lengthBars: Math.min(c.lengthBars, nextBars - c.startBar),
-                        })),
-                    );
-                  }}
-                  clips={clips}
-                  trackStates={trackStates}
-                  currentStep={currentStep}
-                  isPlaying={isPlaying}
-                  customPattern={customPattern}
-                  onUpdateCustomPattern={setCustomPattern}
-                  onSeekBar={(b) => audioEngine.seekToBar(b)}
-                  onDropLoopAt={handleDropLoopAt}
-                  onMoveClip={handleMoveClip}
-                  onResizeClip={handleResizeClip}
-                  onDuplicateClip={handleDuplicateClip}
-                  onDeleteClip={handleDeleteClip}
-                  onUpdateTrack={(trackIndex, patch) =>
-                    setTrackStates((prev) =>
-                      prev.map((t) => (t.index === trackIndex ? { ...t, ...patch } : t)),
-                    )
-                  }
-                  onLoadStarterGroove={() => {
-                    setClips(clipsFromClub(activeClub));
-                    setBpm(activeClub.bpm);
-                    showToast(`Loaded ${activeClub.city} starter arrangement`);
-                  }}
-                  onAutoRemix={handleAutoRemix}
-                  onClearTimeline={() => {
-                    setClips([]);
-                    showToast('Cleared timeline');
-                  }}
-                />
-
-                <ClubStageBooth
-                  activeClub={activeClub}
-                  isPlaying={isPlaying}
-                  bpm={bpm}
-                  fxState={fxState}
-                  onFxChange={(patch) => setFxState((prev) => ({ ...prev, ...patch }))}
-                />
-              </div>
-            </div>
-          </section>
+        {activeMode === 'groove' && (
+          <GrooveGenerator
+            clubId={activeClub.id}
+            bpm={bpm}
+            userLoops={userLoops}
+            onSaveUserLoop={handleSaveUserLoop}
+          />
         )}
 
-        {activeView === 'charts' && (
+        {activeMode === 'hyper' && (
+          <HyperGenerator
+            clubId={activeClub.id}
+            bpm={bpm}
+            userLoops={userLoops}
+            onSaveUserLoop={handleSaveUserLoop}
+          />
+        )}
+
+        {activeMode === 'scratch' && (
+          <ScratchDeck
+            activeClub={activeClub}
+            isPlaying={isPlaying}
+            bpm={bpm}
+            onPlayToggle={handlePlayToggle}
+          />
+        )}
+
+        {activeMode === 'jam' && (
+          <LiveJamPads
+            activeClub={activeClub}
+            userLoops={userLoops}
+            isPlaying={isPlaying}
+            bpm={bpm}
+            currentStep={currentStep}
+            onPlayToggle={handlePlayToggle}
+            onStampLiveHit={(loop, bar) => {
+              const targetTrack =
+                loop.category === 'drums' ? 0 : loop.category === 'bass' ? 3 : loop.category === 'chords' ? 2 : 5;
+              handlePlaceClip(loop.id, targetTrack, bar, Math.min(loop.bars, bars - bar));
+              showToast(`REC: Stamped ${loop.code} at Bar ${bar + 1}`);
+            }}
+          />
+        )}
+
+        {activeMode === 'charts' && (
           <CommunityCharts
             mixes={publicMixes}
             likes={mixLikes}
             currentUserId={user?.uid || null}
             playingMixId={playingChartMixId}
             isPlaying={isPlaying}
-            onPlayMix={handlePlayChartMix}
+            onPlayMix={(mix) => {
+              if (isPlaying && playingChartMixId === mix.id) {
+                handleStop();
+                return;
+              }
+              loadMixIntoStudio(mix, false, false);
+              setPlayingChartMixId(mix.id || null);
+              audioEngine.stop();
+              window.setTimeout(() => {
+                audioEngine.start();
+                setIsPlaying(true);
+              }, 50);
+            }}
             onRemixMix={(mix) => {
               loadMixIntoStudio(mix, true, true);
-              showToast(`Loaded "${mix.title}" into Studio for remixing!`);
+              showToast(`Forked "${mix.title}" into Arranger!`);
             }}
-            onToggleLike={(mixId, liked) => void handleToggleLike(mixId, liked)}
-            onGoToStudio={() => setActiveView('studio')}
+            onToggleLike={async (mixId, liked) => {
+              let u = user;
+              if (!u) {
+                u = await handleSignIn();
+                if (!u) return;
+              }
+              try {
+                await toggleMixLike(mixId, u.uid, liked);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Unable to update like.', 'error');
+              }
+            }}
+            onGoToStudio={() => setActiveMode('arranger')}
           />
         )}
 
-        {activeView === 'vault' && (
+        {activeMode === 'vault' && (
           <DjVault
             user={user}
             profile={profile}
@@ -757,24 +876,33 @@ export const App: React.FC = () => {
             onSaveProfile={async (next) => {
               await saveDjProfile(next);
               setProfile(next);
-              showToast('DJ Profile updated!');
+              showToast('Profile saved');
             }}
             onLoadMix={(mix) => {
               loadMixIntoStudio(mix, false, true);
-              showToast(`Opened "${mix.title}" in Studio`);
+              showToast(`Loaded "${mix.title}"`);
             }}
             onTogglePublic={async (mixId, nextPub) => {
               await toggleMixVisibility(mixId, nextPub);
-              showToast(nextPub ? 'Published to Global Charts!' : 'Moved to Private Vault');
+              showToast(nextPub ? 'Published to Charts' : 'Hidden from Charts');
             }}
             onDeleteMix={async (mixId) => {
               await deleteMixFromCloud(mixId);
               if (editingMixId === mixId) setEditingMixId(undefined);
-              showToast('Deleted mix from Vault');
+              showToast('Deleted mix');
             }}
           />
         )}
       </main>
+
+      {showGlobe && (
+        <ClubWorldGlobe
+          activeClubId={activeClub.id}
+          playedClubs={profile?.playedClubs || [activeClub.id]}
+          onSelectClub={handleSelectClubFromGlobe}
+          onClose={() => setShowGlobe(false)}
+        />
+      )}
 
       {showSaveModal && (
         <SaveMixModal

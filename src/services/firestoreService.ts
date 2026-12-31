@@ -93,8 +93,8 @@ export async function saveMixToCloud(
     bpm: Math.max(60, Math.min(200, Math.round(mix.bpm))),
     transpose: Math.max(-6, Math.min(6, Math.round(mix.transpose))),
     bars: mix.bars,
-    clips: mix.clips.slice(0, 160),
-    trackStates: mix.trackStates.slice(0, 8),
+    clips: mix.clips.slice(0, 240),
+    trackStates: mix.trackStates.slice(0, 20),
     fxState: mix.fxState,
     isPublic: Boolean(mix.isPublic),
     createdAt: mix.createdAt,
@@ -103,6 +103,15 @@ export async function saveMixToCloud(
 
   if (mix.customPattern) {
     cleanPayload.customPattern = mix.customPattern;
+  }
+  if (mix.userLoops && mix.userLoops.length > 0) {
+    cleanPayload.userLoops = mix.userLoops.slice(0, 24);
+  }
+  if (typeof mix.loopStartBar === 'number') {
+    cleanPayload.loopStartBar = Math.max(0, Math.min(32, mix.loopStartBar));
+  }
+  if (typeof mix.loopEndBar === 'number') {
+    cleanPayload.loopEndBar = Math.max(0, Math.min(32, mix.loopEndBar));
   }
   if (mix.remixedFromId) {
     cleanPayload.remixedFromId = mix.remixedFromId.slice(0, 128);

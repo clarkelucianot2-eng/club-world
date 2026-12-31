@@ -32,9 +32,7 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
 
   const likeCounts = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const lk of likes) {
-      map[lk.mixId] = (map[lk.mixId] || 0) + 1;
-    }
+    for (const lk of likes) map[lk.mixId] = (map[lk.mixId] || 0) + 1;
     return map;
   }, [likes]);
 
@@ -67,22 +65,25 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
   }, [mixes, clubFilter, searchTerm, sortBy, likeCounts]);
 
   return (
-    <section className="main-content">
-      <div className="section-header">
-        <div>
-          <h1>Global Club Charts</h1>
-          <p className="section-sub">
-            Stream community arrangements live in your browser, drop likes, or fork any mix straight into your Studio.
-          </p>
+    <section className="mode-panel scrollable-page">
+      <div className="mode-header">
+        <div className="mode-title-group">
+          <span className="mode-badge c">
+            <TrendingUp size={16} />
+          </span>
+          <div>
+            <h1>Global Club Charts</h1>
+            <p>Stream community sound-block arrangements live, drop likes, or fork any mix straight into your Arranger.</p>
+          </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="mode-controls">
           <div style={{ position: 'relative' }}>
             <Search
-              size={14}
+              size={13}
               style={{
                 position: 'absolute',
-                left: 10,
+                left: 9,
                 top: '50%',
                 transform: 'translateY(-50%)',
                 color: 'var(--text-muted)',
@@ -91,8 +92,8 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
             <input
               id="charts-search-input"
               type="search"
-              className="text-input"
-              style={{ paddingLeft: 30, width: 210 }}
+              className="hw-input"
+              style={{ paddingLeft: 28, width: 190 }}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search title, DJ, genre..."
@@ -101,13 +102,12 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
 
           <select
             id="charts-club-filter"
-            className="crate-select"
-            style={{ width: 'auto' }}
+            className="hw-select"
             value={clubFilter}
             onChange={(e) => setClubFilter(e.target.value)}
             aria-label="Filter charts by club"
           >
-            <option value="all">All 10 Clubs</option>
+            <option value="all">ALL 14 CLUBS</option>
             {CLUBS.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.city} — {c.genre}
@@ -117,8 +117,7 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
 
           <select
             id="charts-sort-select"
-            className="crate-select"
-            style={{ width: 'auto' }}
+            className="hw-select"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'latest' | 'likes')}
             aria-label="Sort mixes"
@@ -130,20 +129,16 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="empty-state">
-          <TrendingUp size={32} style={{ marginBottom: 10, opacity: 0.6 }} />
-          <h3 style={{ margin: '0 0 6px', color: 'var(--text-primary)' }}>
-            No published mixes match yet
-          </h3>
-          <p style={{ margin: '0 0 16px', fontSize: '0.88rem' }}>
-            Be the first DJ to drop a track onto the Club World global chart.
-          </p>
-          <button type="button" className="btn btn-primary" onClick={onGoToStudio}>
-            Open Studio &amp; Publish First Track
+        <div className="empty-hardware-box">
+          <TrendingUp size={28} style={{ opacity: 0.55 }} />
+          <h3>No published tracks match yet</h3>
+          <p>Arrange sound blocks in the Studio and click <strong>SAVE</strong> to publish to the Global Charts.</p>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onGoToStudio}>
+            Back to Arranger
           </button>
         </div>
       ) : (
-        <div className="mixes-grid">
+        <div className="charts-grid">
           {filtered.map((mix) => {
             const club = CLUB_BY_ID[mix.clubId] || CLUBS[0];
             const mixId = mix.id || '';
@@ -152,52 +147,39 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
             const activeHere = isPlaying && playingMixId === mixId;
 
             return (
-              <article key={mixId} className="mix-card">
-                <div className="mix-card-head">
+              <article key={mixId} className="chart-card">
+                <div className="chart-card-head">
                   <div>
-                    <h3 className="mix-card-title">{mix.title}</h3>
-                    <div className="mix-card-author">
-                      by <strong>{mix.ownerName}</strong>
+                    <h3>{mix.title}</h3>
+                    <div className="chart-author">
+                      {mix.ownerName}
                       {mix.remixedFromTitle ? ` · Remix of ${mix.remixedFromTitle}` : ''}
                     </div>
                   </div>
-                  <span
-                    className="club-badge"
-                    style={{
-                      color: club.theme.accent,
-                      background: club.theme.accentSoft,
-                    }}
-                  >
+                  <span className="chart-club-chip" style={{ color: club.theme.accent, background: club.theme.accentSoft }}>
                     {club.city}
                   </span>
                 </div>
 
-                <div className="mix-tags">
-                  <span className="mix-tag">{mix.genre}</span>
-                  <span className="mix-tag">{mix.bpm} BPM</span>
-                  <span className="mix-tag">{mix.bars} Bars</span>
-                  <span className="mix-tag">{mix.clips.length} Clips</span>
+                <div className="chart-meta-row">
+                  <span>{mix.genre}</span>
+                  <span>{mix.bpm} BPM</span>
+                  <span>{mix.bars} BARS</span>
+                  <span>{mix.clips.length} BLK</span>
                 </div>
 
-                <div className="mix-card-footer">
+                <div className="chart-card-foot">
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
                       type="button"
                       className={`btn btn-sm ${activeHere ? 'btn-primary' : ''}`}
                       onClick={() => onPlayMix(mix)}
                     >
-                      {activeHere ? <Square size={13} /> : <Play size={13} />}
-                      {activeHere ? 'Playing' : 'Stream'}
+                      {activeHere ? <Square size={12} /> : <Play size={12} />}
+                      {activeHere ? 'Stop' : 'Play'}
                     </button>
-
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => onRemixMix(mix)}
-                      title="Load this arrangement into your Studio to remix"
-                    >
-                      <GitFork size={13} />
-                      Remix
+                    <button type="button" className="btn btn-sm" onClick={() => onRemixMix(mix)}>
+                      <GitFork size={12} /> Remix
                     </button>
                   </div>
 
@@ -205,9 +187,8 @@ export const CommunityCharts: React.FC<CommunityChartsProps> = ({
                     type="button"
                     className={`btn btn-sm ${liked ? 'btn-primary' : 'btn-ghost'}`}
                     onClick={() => onToggleLike(mixId, liked)}
-                    title={liked ? 'Unlike track' : 'Like track'}
                   >
-                    <Heart size={13} fill={liked ? 'currentColor' : 'none'} />
+                    <Heart size={12} fill={liked ? 'currentColor' : 'none'} />
                     {count}
                   </button>
                 </div>

@@ -1,6 +1,27 @@
-export type LoopCategory = 'drums' | 'bass' | 'chords' | 'lead' | 'fx';
+export type LoopCategory = 'drums' | 'bass' | 'chords' | 'lead' | 'fx' | 'user';
 
 export type WorldRegion = 'Africa' | 'Europe' | 'Americas' | 'Asia';
+
+export type StudioMode =
+  | 'arranger'
+  | 'groove'
+  | 'hyper'
+  | 'scratch'
+  | 'jam'
+  | 'charts'
+  | 'vault';
+
+export type ToolMode = 'grab' | 'stamp' | 'erase';
+
+export type SnapResolution = 1 | 0.5 | 0.25;
+
+export type ScratchSampleId =
+  | 'freshVocal'
+  | 'brassHit'
+  | 'logHit'
+  | 'raveHoover'
+  | 'dubSiren'
+  | 'subDrop';
 
 export type SynthInstrument =
   | 'logdrum'
@@ -12,24 +33,31 @@ export type SynthInstrument =
   | 'clap'
   | 'rim'
   | 'shaker'
+  | 'shekere'
   | 'hatClosed'
   | 'hatOpen'
   | 'conga'
   | 'cowbell'
+  | 'bedSqueak'
+  | 'airhorn'
   | 'subBass'
   | 'reeseBass'
   | 'organBass'
   | 'acidBass'
   | 'funkBass'
+  | 'slapBass'
   | 'uprightBass'
   | 'rhodes'
   | 'pianoHouse'
   | 'supersaw'
+  | 'hoover'
   | 'pad'
   | 'marimba'
+  | 'guitarPluck'
   | 'pluckedSynth'
   | 'acidLead'
   | 'whistleLead'
+  | 'talkbox'
   | 'brassHit'
   | 'chipArp'
   | 'riser'
@@ -56,12 +84,14 @@ export interface StepEvent {
 
 export interface LoopDefinition {
   id: string;
+  code: string;
   clubId: string;
   name: string;
   category: LoopCategory;
   bars: 1 | 2;
   swing?: number;
   energy: 1 | 2 | 3 | 4 | 5;
+  userSource?: 'G' | 'H';
   events: StepEvent[];
   /** Normalized 16-bar preview heights for crisp UI waveform display */
   previewBars: number[];
@@ -82,13 +112,16 @@ export interface ClubDefinition {
   country: string;
   region: WorldRegion;
   clubName: string;
+  residentDj: string;
+  capacity: string;
   genre: string;
   subgenre: string;
-  badge: 'NEW GENRE' | 'CLASSIC CLUB' | 'SOUTH AFRICA';
+  era: '2026 SCENE' | 'PS2 CLASSIC' | 'SA UNDERGROUND';
   bpm: number;
   musicalKey: string;
   description: string;
-  coords: { x: number; y: number }; // 0..100 percentage on stylized world map
+  coords: { x: number; y: number };
+  latLon: { lat: number; lon: number };
   theme: ClubTheme;
   loops: LoopDefinition[];
   starterArrangement: Omit<TimelineClip, 'id'>[];
@@ -97,14 +130,15 @@ export interface ClubDefinition {
 export interface TimelineClip {
   id: string;
   loopId: string;
-  trackIndex: number; // 0..7
-  startBar: number; // 0..(bars - 1)
-  lengthBars: number; // 1..8
+  trackIndex: number; // 0..15 (12..13 G tracks, 14..15 H tracks)
+  startBar: number; // supports 0.25 quarter-bar resolution
+  lengthBars: number; // supports 0.25..16
 }
 
 export interface TrackState {
   index: number;
   name: string;
+  kind?: 'audio' | 'G' | 'H';
   gain: number; // 0..1.2
   pan: number; // -1..1
   muted: boolean;
@@ -148,6 +182,9 @@ export interface MixDocument {
   trackStates: TrackState[];
   fxState: FxState;
   customPattern?: CustomPattern;
+  userLoops?: LoopDefinition[];
+  loopStartBar?: number;
+  loopEndBar?: number;
   isPublic: boolean;
   remixedFromId?: string;
   remixedFromTitle?: string;
@@ -171,5 +208,3 @@ export interface MixLike {
   ownerId: string;
   createdAt: string;
 }
-
-export type AppView = 'clubs' | 'studio' | 'charts' | 'vault';

@@ -20,6 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { ALL_LOOPS, CATEGORY_META, CLUB_BY_ID, CLUBS, resolveLoop } from '../audio/clubs';
+import { audioEngine } from '../audio/engine';
 import type {
   ClubDefinition,
   FxState,
@@ -46,6 +47,7 @@ interface EjayArrangerProps {
   activeTracks: Set<number>;
   currentStep: number;
   isPlaying: boolean;
+  followTrack: boolean;
   previewLoopId: string | null;
   fxState: FxState;
   canUndo: boolean;
@@ -67,10 +69,10 @@ interface EjayArrangerProps {
   onOpenMode: (mode: 'groove' | 'hyper') => void;
 }
 
-const ZOOM_LEVELS = [68, 96, 132, 176];
-const TRACK_HEIGHT = 48;
-const RULER_HEIGHT = 34;
-const HEADER_WIDTH = 188;
+const ZOOM_LEVELS = [76, 108, 144, 192];
+const TRACK_HEIGHT = 46;
+const RULER_HEIGHT = 36;
+const HEADER_WIDTH = 186;
 
 const CATEGORY_TABS: ('all' | LoopCategory)[] = [
   'all',
@@ -146,6 +148,7 @@ export const EjayArranger: React.FC<EjayArrangerProps> = ({
   activeTracks,
   currentStep,
   isPlaying,
+  followTrack,
   previewLoopId,
   fxState,
   canUndo,
@@ -175,24 +178,145 @@ export const EjayArranger: React.FC<EjayArrangerProps> = ({
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [toolMode, setToolMode] = useState<ToolMode>('grab');
   const [snap, setSnap] = useState<SnapResolution>(0.5);
-  const [zoomIdx, setZoomIdx] = useState(1);
+  const [zoomIdx, setZoomIdx] = useState(2);
   const [cloneToggle, setCloneToggle] = useState(false);
   const [drag, setDrag] = useState<DragSession | null>(null);
 
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const lanesRef = useRef<HTMLDivElement | null>(null);
+  const playheadHeadRef = useRef<HTMLDivElement | null>(null);
+  const playheadLineRef = useRef<HTMLDivElement | null>(null);
+  const vaporCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastBarRef = useRef<number>(-1);
   const dragRef = useRef<DragSession | null>(null);
   dragRef.current = drag;
 
   const barWidth = ZOOM_LEVELS[zoomIdx];
   const timelineWidth = bars * barWidth;
-  const playheadPx = (currentStep / 16) * barWidth;
   const currentBarFrac = currentStep / 16;
 
   // Keep vault filter aligned when switching clubs via Globe
   useEffect(() => {
     setClubFilter(activeClub.id);
   }, [activeClub.id]);
+
+  // 60fps Continuous Playhead + Smooth Conveyor-Belt Moving Track + Vaporous Club Lights Canvas
+  useEffect(() => {
+    let rafId = 0;
+    let phase = 0;
+
+    const tick = () => {
+      const barPos = audioEngine.getContinuousPlayheadBar();
+      const px = Math.max(0, Math.min(timelineWidth, barPos * barWidth));
+
+      // 1. Direct DOM playhead transform (butter-smooth 60fps)
+      if (playheadHeadRef.current) {
+        playheadHeadRef.current.style.transform = `translate3d(${px}px, 0, 0)`;
+      }
+      if (playheadLineRef.current) {
+        playheadLineRef.current.style.transform = `translate3d(${px}px, 0, 0)`;
+      }
+
+      // 2. Smooth Moving Track auto-scroll (complete track smoothly glides right-to-left)
+      const scroller = timelineScrollRef.current;
+      const prevBar = lastBarRef.current;
+      if (scroller && !dragRef.current) {
+        const visibleLanesW = Math.max(160, scroller.clientWidth - HEADER_WIDTH);
+        const maxScroll = Math.max(0, timelineWidth - visibleLanesW);
+        if (maxScroll > 4) {
+          const anchorX = visibleLanesW * 0.18;
+          const desired = Math.max(0, Math.min(maxScroll, px - anchorX));
+          if (isPlaying && followTrack) {
+            const wrappedBack = prevBar > barPos + 0.75;
+            if (wrappedBack || Math.abs(desired - scroller.scrollLeft) > visibleLanesW * 0.75) {
+              scroller.scrollLeft = desired;
+            } else {
+              scroller.scrollLeft += (desired - scroller.scrollLeft) * 0.24;
+            }
+          } else if (prevBar >= 0 && Math.abs(barPos - prevBar) > 0.2) {
+            // User clicked STOP, REW, or jumped via Song Map while paused -> bring playhead cleanly into view
+            scroller.scrollLeft = desired;
+          }
+        }
+      }
+      lastBarRef.current = barPos;
+
+      // 3. Live audio pulse CSS variable for pulsing sound-brick frequency waves
+      const energy = audioEngine.getAudioEnergy();
+      if (lanesRef.current) {
+        const pulseScale = isPlaying ? 0.72 + energy.overall * 0.75 : 1;
+        lanesRef.current.style.setProperty('--brick-pulse', pulseScale.toFixed(3));
+        lanesRef.current.style.setProperty('--bass-glow', energy.bass.toFixed(3));
+      }
+
+      // 4. eJay Clubworld PS2 Vaporous Animated Club Backdrop Canvas
+      const canvas = vaporCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          phase += isPlaying ? 0.022 + energy.bass * 0.05 : 0.006;
+
+          ctx.clearRect(0, 0, w, h);
+
+          // Deep metallic club studio steel-blue ambient wash
+          const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+          bgGrad.addColorStop(0, '#07101c');
+          bgGrad.addColorStop(0.5, '#091423');
+          bgGrad.addColorStop(1, '#060c14');
+          ctx.fillStyle = bgGrad;
+          ctx.fillRect(0, 0, w, h);
+
+          // Drifting vaporous club spotlight plumes tinted by active club lighting
+          const glow1X = w * (0.25 + 0.18 * Math.sin(phase * 0.7));
+          const glow1Y = h * (0.35 + 0.2 * Math.cos(phase * 0.5));
+          const r1 = Math.max(w, h) * (0.36 + energy.bass * 0.16);
+          const g1 = ctx.createRadialGradient(glow1X, glow1Y, 8, glow1X, glow1Y, r1);
+          g1.addColorStop(0, `${activeClub.theme.accent}33`);
+          g1.addColorStop(0.55, `${activeClub.theme.accent}10`);
+          g1.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g1;
+          ctx.fillRect(0, 0, w, h);
+
+          const glow2X = w * (0.74 + 0.18 * Math.cos(phase * 0.6));
+          const glow2Y = h * (0.65 + 0.2 * Math.sin(phase * 0.8));
+          const r2 = Math.max(w, h) * (0.34 + energy.mid * 0.15);
+          const g2 = ctx.createRadialGradient(glow2X, glow2Y, 8, glow2X, glow2Y, r2);
+          g2.addColorStop(0, `${activeClub.theme.secondary}2e`);
+          g2.addColorStop(0.55, `${activeClub.theme.secondary}0d`);
+          g2.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g2;
+          ctx.fillRect(0, 0, w, h);
+
+          // Signature eJay Y2K undulating vaporous equalizer horizon ribbons
+          for (let wave = 0; wave < 2; wave++) {
+            ctx.beginPath();
+            const baseY = h * (0.42 + wave * 0.22);
+            const amp = (14 + wave * 10) * (0.55 + energy.overall * 1.45);
+            for (let x = 0; x <= w; x += 18) {
+              const nx = x / w;
+              const y =
+                baseY +
+                Math.sin(nx * 7.5 + phase * (1.2 + wave * 0.4)) * amp +
+                Math.cos(nx * 14 - phase * 0.9) * (amp * 0.35);
+              if (x === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle =
+              wave === 0 ? `${activeClub.theme.laserColor}26` : 'rgba(56, 189, 248, 0.12)';
+            ctx.lineWidth = wave === 0 ? 2 : 1.5;
+            ctx.stroke();
+          }
+        }
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [barWidth, timelineWidth, isPlaying, followTrack, activeClub]);
 
   // Delete selected clip via Delete / Backspace
   useEffect(() => {
@@ -851,76 +975,101 @@ export const EjayArranger: React.FC<EjayArrangerProps> = ({
       </div>
 
       {/* ==================== 16-TRACK TIMELINE WORKSPACE ==================== */}
-      <div className="timeline-viewport" ref={timelineScrollRef}>
-        <div
-          className="timeline-inner"
-          style={{ width: `${HEADER_WIDTH + timelineWidth}px` }}
-        >
-          {/* Sticky Ruler Row */}
-          <div className="tl-ruler-row" style={{ height: RULER_HEIGHT }}>
-            <div className="tl-corner" style={{ width: HEADER_WIDTH }}>
-              <span>16 TRACKS · {clips.length} BLK</span>
-            </div>
-
-            <div className="tl-ruler-bars" style={{ width: timelineWidth }}>
-              {/* Loop Region Brace */}
-              <div
-                className="loop-brace"
-                style={{
-                  left: loopStartBar * barWidth,
-                  width: Math.max(barWidth, (loopEndBar - loopStartBar) * barWidth),
-                }}
-              >
-                <div
-                  className="loop-handle left"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                    setDrag({
-                      kind: 'loop-start',
-                      startX: e.clientX,
-                      origStart: loopStartBar,
-                      origEnd: loopEndBar,
-                    });
-                  }}
-                  title="Drag to set loop start"
-                />
-                <div
-                  className="loop-handle right"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                    setDrag({
-                      kind: 'loop-end',
-                      startX: e.clientX,
-                      origStart: loopStartBar,
-                      origEnd: loopEndBar,
-                    });
-                  }}
-                  title="Drag to set loop end"
-                />
+      <div className="timeline-stage-wrap">
+        <canvas
+          ref={vaporCanvasRef}
+          width={640}
+          height={360}
+          className="tl-vapor-canvas"
+          aria-hidden="true"
+        />
+        <div className="timeline-viewport" ref={timelineScrollRef}>
+          <div
+            className="timeline-inner"
+            style={{ width: `${HEADER_WIDTH + timelineWidth}px` }}
+          >
+            {/* Sticky Ruler Row */}
+            <div className="tl-ruler-row" style={{ height: RULER_HEIGHT }}>
+              <div className="tl-corner" style={{ width: HEADER_WIDTH }}>
+                <span>16 TRACKS · {clips.length} BLK</span>
               </div>
 
-              {Array.from({ length: bars }, (_, b) => {
-                const isCurr = Math.floor(currentBarFrac) === b;
-                const inLoop = b >= loopStartBar && b < loopEndBar;
-                return (
-                  <button
-                    key={b}
-                    type="button"
-                    className={`tl-bar-btn ${isCurr ? 'current' : ''} ${inLoop ? 'in-loop' : ''}`}
-                    style={{ width: barWidth, left: b * barWidth }}
-                    onClick={() => onSeekBar(b)}
-                  >
-                    <span>{b + 1}</span>
-                    {barWidth >= 96 && <em className="sub-tick">.3</em>}
-                  </button>
-                );
-              })}
+              <div className="tl-ruler-bars" style={{ width: timelineWidth }}>
+                {/* Loop Region Brace */}
+                <div
+                  className="loop-brace"
+                  style={{
+                    left: loopStartBar * barWidth,
+                    width: Math.max(barWidth, (loopEndBar - loopStartBar) * barWidth),
+                  }}
+                >
+                  <div
+                    className="loop-handle left"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      setDrag({
+                        kind: 'loop-start',
+                        startX: e.clientX,
+                        origStart: loopStartBar,
+                        origEnd: loopEndBar,
+                      });
+                    }}
+                    title="Drag to set loop start"
+                  />
+                  <div
+                    className="loop-handle right"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      setDrag({
+                        kind: 'loop-end',
+                        startX: e.clientX,
+                        origStart: loopStartBar,
+                        origEnd: loopEndBar,
+                      });
+                    }}
+                    title="Drag to set loop end"
+                  />
+                </div>
 
-              <div className="tl-playhead-head" style={{ left: playheadPx }} />
+                {Array.from({ length: bars }, (_, b) => {
+                  const isCurr = Math.floor(currentBarFrac) === b;
+                  const inLoop = b >= loopStartBar && b < loopEndBar;
+                  const sectionTag =
+                    b === 0
+                      ? 'INTRO'
+                      : b === 4
+                        ? 'BUILD'
+                        : b === 8
+                          ? 'DROP'
+                          : b === 12
+                            ? 'PEAK'
+                            : b === 16
+                              ? 'BREAK'
+                              : b === 24
+                                ? 'FINALE'
+                                : null;
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      className={`tl-bar-btn ${isCurr ? 'current' : ''} ${inLoop ? 'in-loop' : ''}`}
+                      style={{ width: barWidth, left: b * barWidth }}
+                      onClick={() => onSeekBar(b)}
+                    >
+                      <span className="bar-num-wrap">
+                        {b + 1}
+                        {sectionTag && <strong className="section-tag">{sectionTag}</strong>}
+                      </span>
+                      {barWidth >= 96 && <em className="sub-tick">.3</em>}
+                    </button>
+                  );
+                })}
+
+                <div ref={playheadHeadRef} className="tl-playhead-head" />
+              </div>
             </div>
-          </div>
 
           {/* Track Columns Wrapper */}
           <div className="tl-body">
@@ -1252,11 +1401,12 @@ export const EjayArranger: React.FC<EjayArrangerProps> = ({
                 );
               })}
 
-              {/* Continuous Playhead */}
-              <div className="tl-playhead-line" style={{ left: playheadPx }} />
+              {/* Continuous 60fps Playhead Laser */}
+              <div ref={playheadLineRef} className="tl-playhead-line" />
             </div>
           </div>
         </div>
+      </div>
       </div>
 
       {/* ==================== BOTTOM HARDWARE MASTER FX & HINT STRIP ==================== */}

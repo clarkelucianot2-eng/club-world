@@ -1491,6 +1491,83 @@ export function resolveLoop(
   return userLoops?.find((l) => l.id === loopId);
 }
 
+/**
+ * Expands a club's starter arrangement into a full 16-bar evolving song
+ * (Intro 1-4 -> Build 5-8 -> Full Drop 9-12 -> Peak & Switch-up 13-16)
+ * so hitting PLAY immediately delivers a complete moving multitrack song.
+ */
+export function buildStarterArrangement16(
+  club: ClubDefinition,
+): Omit<import('../types').TimelineClip, 'id'>[] {
+  const byCat = {
+    drums: club.loops.filter((l) => l.category === 'drums'),
+    bass: club.loops.filter((l) => l.category === 'bass'),
+    chords: club.loops.filter((l) => l.category === 'chords'),
+    lead: club.loops.filter((l) => l.category === 'lead'),
+    fx: club.loops.filter((l) => l.category === 'fx'),
+  };
+
+  const d1 = byCat.drums[0];
+  const d2 = byCat.drums[1] || d1;
+  const b1 = byCat.bass[0];
+  const b2 = byCat.bass[1] || b1;
+  const c1 = byCat.chords[0];
+  const c2 = byCat.chords[1] || c1;
+  const l1 = byCat.lead[0];
+  const l2 = byCat.lead[1] || l1;
+  const fx1 = byCat.fx[0];
+
+  const out: Omit<import('../types').TimelineClip, 'id'>[] = [];
+  const push = (
+    loop: LoopDefinition | undefined,
+    trackIndex: number,
+    startBar: number,
+    lengthBars: number,
+  ) => {
+    if (!loop) return;
+    out.push({ loopId: loop.id, trackIndex, startBar, lengthBars });
+  };
+
+  // Track 0: Main Drums (Intro 0-4, Full 4-10, Breakdown drop-out 10-12, Final Peak 12-16)
+  push(d1, 0, 0, 10);
+  push(d1, 0, 12, 4);
+
+  // Track 1: Percussion / Top Groove (enters bar 2, peaks bar 8-16)
+  push(d2, 1, 2, 6);
+  push(d2, 1, 8, 8);
+
+  // Track 2: Main Keys / Chords (anchor across whole 16 bars)
+  push(c1, 2, 0, 8);
+  push(c1, 2, 8, 8);
+
+  // Track 3: Secondary Pad / Sub-Bass layer (builds into breakdown & peak)
+  push(b2, 3, 2, 6);
+  push(c2, 3, 10, 6);
+
+  // Track 4: Signature Bass / Log Drum (hits hard on Build & Drops!)
+  push(b1, 4, 4, 6);
+  push(b1, 4, 12, 4);
+
+  // Track 5: Lead / Whistle / Melody (enters bar 6, peaks bar 12-16)
+  push(l1, 5, 6, 4);
+  push(l1, 5, 12, 4);
+
+  // Track 6: Vocals / Risers / Club FX (transitions at bars 4, 10, 14)
+  push(fx1, 6, 2, 2);
+  push(fx1, 6, 10, 2);
+  push(fx1, 6, 14, 2);
+
+  // Track 7: Secondary Lead / Stabs for final peak
+  if (l2 && l2.id !== l1?.id) {
+    push(l2, 7, 8, 2);
+    push(l2, 7, 12, 4);
+  } else if (c2 && c2.id !== c1?.id) {
+    push(c2, 7, 4, 4);
+  }
+
+  return out;
+}
+
 export const CATEGORY_META: Record<
   LoopCategory,
   { label: string; color: string; bg: string; short: string; dark: string }

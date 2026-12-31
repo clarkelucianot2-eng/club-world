@@ -94,7 +94,10 @@ class ClubWorldAudioEngine {
   // Transport state
   private isPlaying = false;
   private currentStep = 0;
+  private displayStep = 0;
   private nextStepTime = 0;
+  private scheduledSteps: { step: number; time: number; dur: number }[] = [];
+  private energyBins = new Uint8Array(64);
   private timerId: number | null = null;
   private previewTimerId: number | null = null;
   private previewLoopId: string | null = null;
@@ -105,9 +108,9 @@ class ClubWorldAudioEngine {
   private state: EngineStateSnapshot = {
     bpm: 113,
     transpose: 0,
-    bars: 8,
+    bars: 16,
     loopStartBar: 0,
-    loopEndBar: 8,
+    loopEndBar: 16,
     clips: [],
     userLoops: [],
     trackStates: [],
@@ -151,13 +154,64 @@ class ClubWorldAudioEngine {
   }
 
   public getCurrentStep(): number {
-    return this.currentStep;
+    return this.displayStep;
+  }
+
+  /** Smooth 60fps audio-clock interpolated playhead position in bars (0 .. state.bars) */
+  public getContinuousPlayheadBar(): number {
+    if (!this.isPlaying || !this.ctx || this.scheduledSteps.length === 0) {
+      return this.displayStep / 16;
+    }
+    const now = this.ctx.currentTime;
+    let active: { step: number; time: number; dur: number } | null = null;
+    for (let i = this.scheduledSteps.length - 1; i >= 0; i--) {
+      if (this.scheduledSteps[i].time <= now) {
+        active = this.scheduledSteps[i];
+        break;
+      }
+    }
+    if (!active) {
+      return this.displayStep / 16;
+    }
+    const frac = Math.max(0, Math.min(0.999, (now - active.time) / active.dur));
+    return (active.step + frac) / 16;
+  }
+
+  /** Returns normalized bass/mid/overall audio energy (0..1) for reactive visuals */
+  public getAudioEnergy(): { overall: number; bass: number; mid: number; high: number } {
+    if (!this.analyser || (!this.isPlaying && !this.previewLoopId)) {
+      return { overall: 0, bass: 0, mid: 0, high: 0 };
+    }
+    this.analyser.getByteFrequencyData(this.energyBins);
+    let bass = 0;
+    let mid = 0;
+    let high = 0;
+    for (let i = 0; i < 8; i++) bass += this.energyBins[i];
+    for (let i = 8; i < 24; i++) mid += this.energyBins[i];
+    for (let i = 24; i < 48; i++) high += this.energyBins[i];
+    bass /= 8 * 255;
+    mid /= 16 * 255;
+    high /= 24 * 255;
+    const overall = Math.min(1, bass * 0.5 + mid * 0.35 + high * 0.15);
+    return { overall, bass, mid, high };
   }
 
   public seekToBar(bar: number): void {
     const clamped = Math.max(0, Math.min(this.state.bars - 0.25, bar));
-    this.currentStep = Math.round(clamped * 16);
+    const step = Math.round(clamped * 16);
+    this.currentStep = step;
+    this.displayStep = step;
+    this.scheduledSteps = [];
+    if (this.isPlaying && this.ctx) {
+      this.nextStepTime = this.ctx.currentTime + 0.025;
+    }
     this.emitStep();
+  }
+
+  public seekByBars(deltaBars: number): void {
+    const currBar = this.getContinuousPlayheadBar();
+    const target = Math.max(0, Math.min(this.state.bars - 1, Math.floor(currBar + deltaBars)));
+    this.seekToBar(target);
   }
 
   private ensureContext(): AudioContext {
@@ -298,24 +352,42 @@ class ClubWorldAudioEngine {
     this.isPlaying = true;
     const loopStartStep = Math.round(this.state.loopStartBar * 16);
     const loopEndStep = Math.round(this.state.loopEndBar * 16);
-    if (this.state.loopEnabled && (this.currentStep < loopStartStep || this.currentStep >= loopEndStep)) {
+    if (this.state.loopEnabled && (this.displayStep < loopStartStep || this.displayStep >= loopEndStep)) {
       this.currentStep = loopStartStep;
+      this.displayStep = loopStartStep;
+    } else {
+      this.currentStep = this.displayStep;
     }
-    this.nextStepTime = ctx.currentTime + 0.03;
+    this.scheduledSteps = [];
+    this.nextStepTime = ctx.currentTime + 0.025;
     this.schedulerLoop();
   }
 
   public pause(): void {
+    if (this.isPlaying) {
+      const exactBar = this.getContinuousPlayheadBar();
+      this.displayStep = Math.max(0, Math.min(this.state.bars * 16 - 1, Math.floor(exactBar * 16)));
+      this.currentStep = this.displayStep;
+    }
     this.isPlaying = false;
+    this.scheduledSteps = [];
     if (this.timerId !== null) {
       window.clearTimeout(this.timerId);
       this.timerId = null;
     }
+    this.emitStep();
   }
 
   public stop(): void {
-    this.pause();
-    this.currentStep = Math.round(this.state.loopStartBar * 16);
+    this.isPlaying = false;
+    this.scheduledSteps = [];
+    if (this.timerId !== null) {
+      window.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+    const resetStep = Math.round(this.state.loopStartBar * 16);
+    this.currentStep = resetStep;
+    this.displayStep = resetStep;
     this.emitStep();
     for (const cb of this.onTrackActivityListeners) {
       cb(new Set());
@@ -578,7 +650,7 @@ class ClubWorldAudioEngine {
   private emitStep(): void {
     const total = this.state.bars * 16;
     for (const cb of this.onStepListeners) {
-      cb(this.currentStep, total);
+      cb(this.displayStep, total);
     }
   }
 
@@ -592,6 +664,12 @@ class ClubWorldAudioEngine {
     const loopEndStep = Math.round(
       Math.max(this.state.loopStartBar + 1, Math.min(this.state.bars, this.state.loopEndBar)) * 16,
     );
+
+    // Prune past scheduled step records older than 0.6s
+    const pruneBefore = this.ctx.currentTime - 0.6;
+    while (this.scheduledSteps.length > 2 && this.scheduledSteps[0].time < pruneBefore) {
+      this.scheduledSteps.shift();
+    }
 
     while (this.nextStepTime < this.ctx.currentTime + scheduleAhead) {
       const triggeredTracks = this.scheduleStep(
@@ -609,9 +687,12 @@ class ClubWorldAudioEngine {
       }
 
       const stepCopy = this.currentStep;
+      this.scheduledSteps.push({ step: stepCopy, time: this.nextStepTime, dur: stepDur });
+
       const delayMs = Math.max(0, (this.nextStepTime - this.ctx.currentTime) * 1000);
       window.setTimeout(() => {
         if (this.isPlaying) {
+          this.displayStep = stepCopy;
           for (const cb of this.onStepListeners) {
             cb(stepCopy, totalSteps);
           }
@@ -632,6 +713,8 @@ class ClubWorldAudioEngine {
         } else {
           this.isPlaying = false;
           this.currentStep = 0;
+          this.displayStep = 0;
+          this.scheduledSteps = [];
           this.emitStep();
           return;
         }

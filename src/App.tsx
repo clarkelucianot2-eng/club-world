@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { CLUB_BY_ID, CLUBS } from './audio/clubs';
+import { buildStarterArrangement16, CLUB_BY_ID, CLUBS } from './audio/clubs';
 import { audioEngine } from './audio/engine';
 import { auth, getStandaloneBrowserUrl, signInWithGoogle, signOutUser } from './firebase';
 import {
@@ -15,6 +15,7 @@ import {
   toggleMixVisibility,
 } from './services/firestoreService';
 import { TopBar } from './components/TopBar';
+import { TransportDeck } from './components/TransportDeck';
 import { EjayArranger } from './components/EjayArranger';
 import { ClubWorldGlobe } from './components/ClubWorldGlobe';
 import { GrooveGenerator } from './components/GrooveGenerator';
@@ -42,7 +43,7 @@ function makeDefaultTracks(): TrackState[] {
     { name: 'DRUMS A', kind: 'audio' },
     { name: 'PERC B', kind: 'audio' },
     { name: 'KEYS / PAD', kind: 'audio' },
-    { name: 'SUB BASS', kind: 'audio' },
+    { name: 'SUB / PAD', kind: 'audio' },
     { name: 'LOG / BASS', kind: 'audio' },
     { name: 'LEAD / ARP', kind: 'audio' },
     { name: 'VOX / FX', kind: 'audio' },
@@ -96,7 +97,7 @@ function makeEmptyCustomPattern(): CustomPattern {
 }
 
 function clipsFromClub(club: ClubDefinition): TimelineClip[] {
-  return club.starterArrangement.map((item, idx) => ({
+  return buildStarterArrangement16(club).map((item, idx) => ({
     ...item,
     id: `clip-${club.id}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
   }));
@@ -161,9 +162,10 @@ export const App: React.FC = () => {
 
   const [bpm, setBpm] = useState<number>(113);
   const [transpose, setTranspose] = useState<number>(0);
-  const [bars, setBars] = useState<number>(8);
+  const [bars, setBars] = useState<number>(16);
   const [loopStartBar, setLoopStartBar] = useState<number>(0);
-  const [loopEndBar, setLoopEndBar] = useState<number>(8);
+  const [loopEndBar, setLoopEndBar] = useState<number>(16);
+  const [followTrack, setFollowTrack] = useState<boolean>(true);
 
   const [clips, setClips] = useState<TimelineClip[]>(() => clipsFromClub(CLUBS[0]));
   const [userLoops, setUserLoops] = useState<LoopDefinition[]>([]);
@@ -406,15 +408,15 @@ export const App: React.FC = () => {
     if (loadStarter) {
       setBpm(club.bpm);
       setTranspose(0);
-      setBars(8);
+      setBars(16);
       setLoopStartBar(0);
-      setLoopEndBar(8);
+      setLoopEndBar(16);
       commitClips(() => clipsFromClub(club));
       setTrackStates(makeDefaultTracks());
       setMixTitle(`${club.city} ${club.genre} Session`);
       setEditingMixId(undefined);
       setRemixedFrom(null);
-      showToast(`Loaded ${club.city} (${club.clubName}) starter song`);
+      showToast(`Loaded ${club.city} (${club.clubName}) 16-bar song`);
     } else {
       showToast(`Switched crate to ${club.city} · ${club.genre}`);
     }
@@ -685,22 +687,35 @@ export const App: React.FC = () => {
         activeClub={activeClub}
         onOpenGlobe={() => setShowGlobe(true)}
         isPlaying={isPlaying}
-        loopEnabled={loopEnabled}
-        currentStep={currentStep}
-        bpm={bpm}
-        transpose={transpose}
         isExporting={isExporting}
         user={user}
         djName={djDisplayName}
-        onPlayToggle={handlePlayToggle}
-        onStop={handleStop}
-        onLoopToggle={() => setLoopEnabled((v) => !v)}
-        onBpmChange={setBpm}
-        onTransposeChange={setTranspose}
         onExportWav={() => void handleExportWav()}
         onOpenSaveModal={() => setShowSaveModal(true)}
         onSignIn={() => void handleSignIn()}
         onSignOut={() => void signOutUser()}
+      />
+
+      <TransportDeck
+        isPlaying={isPlaying}
+        loopEnabled={loopEnabled}
+        followTrack={followTrack}
+        bpm={bpm}
+        transpose={transpose}
+        bars={bars}
+        loopStartBar={loopStartBar}
+        loopEndBar={loopEndBar}
+        clips={clips}
+        userLoops={userLoops}
+        onPlayToggle={handlePlayToggle}
+        onStop={handleStop}
+        onRewindStart={() => audioEngine.seekToBar(0)}
+        onSeekByBars={(delta) => audioEngine.seekByBars(delta)}
+        onSeekBar={(b) => audioEngine.seekToBar(b)}
+        onLoopToggle={() => setLoopEnabled((v) => !v)}
+        onFollowToggle={() => setFollowTrack((v) => !v)}
+        onBpmChange={setBpm}
+        onTransposeChange={setTranspose}
       />
 
       {authBanner && (
@@ -748,6 +763,7 @@ export const App: React.FC = () => {
             activeTracks={activeTracks}
             currentStep={currentStep}
             isPlaying={isPlaying}
+            followTrack={followTrack}
             previewLoopId={previewLoopId}
             fxState={fxState}
             canUndo={historyPast.length > 0}
@@ -768,11 +784,12 @@ export const App: React.FC = () => {
             }
             onFxChange={(patch) => setFxState((prev) => ({ ...prev, ...patch }))}
             onLoadStarterGroove={() => {
-              commitClips(() => clipsFromClub(activeClub));
+              setBars(16);
               setBpm(activeClub.bpm);
               setLoopStartBar(0);
-              setLoopEndBar(bars);
-              showToast(`Loaded ${activeClub.city} starter song`);
+              setLoopEndBar(16);
+              commitClips(() => clipsFromClub(activeClub));
+              showToast(`Loaded ${activeClub.city} 16-bar song`);
             }}
             onAutoRemix={handleAutoRemix}
             onClearTimeline={() => {

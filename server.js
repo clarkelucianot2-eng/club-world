@@ -13,6 +13,10 @@ const HOST = process.env.K_SERVICE || process.env.RENDER ? '0.0.0.0' : '127.0.0.
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 
+app.get('/favicon.ico', (_req, res) => {
+  res.status(204).end();
+});
+
 // Health check endpoint used by Cloud Run and Render
 app.get('/api/health', (_req, res) => {
   res.json({
